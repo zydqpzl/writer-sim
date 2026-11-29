@@ -274,3 +274,132 @@ test('新局 → 休息 → 存档更新 → 刷新恢复', async ({ page }) => 
   )
   expect(isDisabled).toBe(true)
 })
+
+// ============================================================================
+// 第二条：冷启动恢复已有存档
+// 流程：新局 → 休息 → 记录存档 → storageState 迁移到全新 context → 自动恢复
+// ============================================================================
+
+const BASE_URL = 'http://127.0.0.1:4173'
+const CAREER_MEMORY_KEY = 'fs-current-profession'
+
+test('冷启动恢复：已有存档在新 browser context 中自动恢复', async ({
+  page,
+  context,
+  browser,
+}) => {
+  // -----------------------------------------------------------------------
+  // Step 1: 干净 context 中启动新局（网文作家）
+  // -----------------------------------------------------------------------
+  await page.goto('/')
+
+  const careerDialog = page
+    .getByRole('dialog')
+    .filter({ hasText: '选择你的自由职业路线' })
+  await careerDialog.waitFor({ state: 'visible', timeout: 15000 })
+
+  const confirmBtn = careerDialog.getByRole('button', { name: '选择此路线' })
+  await expect(confirmBtn).toBeVisible()
+  await confirmBtn.click()
+
+  await careerDialog.waitFor({ state: 'hidden', timeout: 10000 })
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+
+  // -----------------------------------------------------------------------
+  // Step 2: 等待初始存档写入
+  // -----------------------------------------------------------------------
+  const baseline = await waitForSave(page, (s) => {
+    return s.runId !== undefined && s.runId.length > 0 && s.state.actedThisSlot === false
+  }, 15000)
+  const baselineLogCount = baseline.logs.length
+
+  // -----------------------------------------------------------------------
+  // Step 3: 点击「摆烂 / 休息」，等待自动保存完成
+  // -----------------------------------------------------------------------
+  const restButton = page.getByRole('button', { name: /摆烂\s*\/\s*休息/ })
+  expect(await restButton.count()).toBe(1)
+  await expect(restButton).toBeEnabled()
+  await restButton.click()
+
+  const afterAction = await waitForSave(page, (s) => {
+    return s.state.actedThisSlot === true && s.logs.length === baselineLogCount + 1
+  }, 15000)
+
+  // -----------------------------------------------------------------------
+  // Step 4: 记录关键存档数据
+  // -----------------------------------------------------------------------
+  const saved = {
+    runId: afterAction.runId,
+    day: afterAction.state.day,
+    slot: afterAction.state.slot,
+    actedThisSlot: afterAction.state.actedThisSlot,
+    stats: { ...afterAction.state.stats },
+    logsLength: afterAction.logs.length,
+    lastLogText: afterAction.logs[afterAction.logs.length - 1].text,
+  }
+
+  // -----------------------------------------------------------------------
+  // Step 5: 导出当前 context 的存储状态（含 localStorage：主存档 + 职业记忆）
+  // -----------------------------------------------------------------------
+  const storageState = await context.storageState()
+
+  // 确认 storageState 的 localStorage 中确实包含主存档与职业记忆
+  const origin = storageState.origins.find((o) => o.origin === BASE_URL)
+  expect(origin, 'storageState 应包含本站点 origin').toBeTruthy()
+  const lsKeys = (origin?.localStorage ?? []).map((e) => e.name)
+  expect(lsKeys).toContain(SAVE_KEY)
+  expect(lsKeys).toContain(CAREER_MEMORY_KEY)
+
+  // -----------------------------------------------------------------------
+  // Step 6: 创建全新 browser context，加载刚才的存储状态
+  //   注意：browser.newContext 不继承 config 的 baseURL，需显式传入
+  // -----------------------------------------------------------------------
+  const newContext = await browser.newContext({
+    storageState,
+    baseURL: BASE_URL,
+  })
+  const newPage = await newContext.newPage()
+
+  try {
+    // ---------------------------------------------------------------------
+    // Step 7: 在新 context 中重新打开游戏
+    // ---------------------------------------------------------------------
+    await newPage.goto('/')
+
+    // ---------------------------------------------------------------------
+    // Step 8: 验证自动恢复——主界面出现，且不出现职业选择弹窗
+    // ---------------------------------------------------------------------
+    await newPage.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+
+    const careerDialogAfter = newPage
+      .getByRole('dialog')
+      .filter({ hasText: '选择你的自由职业路线' })
+    await expect(careerDialogAfter).toHaveCount(0)
+
+    // ---------------------------------------------------------------------
+    // Step 9: 数据层断言——恢复后的存档与原存档一致（不仅依赖 UI 文案）
+    // ---------------------------------------------------------------------
+    const restored = await waitForSave(newPage, (s) => {
+      return s.runId === saved.runId && s.state.actedThisSlot === true
+    }, 15000)
+
+    expect(restored.runId).toBe(saved.runId)
+    expect(restored.state.day).toBe(saved.day)
+    expect(restored.state.slot).toBe(saved.slot)
+    expect(restored.state.actedThisSlot).toBe(saved.actedThisSlot)
+    expect(restored.state.stats.savings).toBe(saved.stats.savings)
+    expect(restored.state.stats.health).toBe(saved.stats.health)
+    expect(restored.state.stats.energy).toBe(saved.stats.energy)
+    expect(restored.state.stats.stress).toBe(saved.stats.stress)
+    expect(restored.logs.length).toBe(saved.logsLength)
+    expect(restored.logs[restored.logs.length - 1].text).toBe(saved.lastLogText)
+
+    // 恢复后本时段已行动，休息卡片应为禁用
+    const restButtonRestored = newPage.getByRole('button', { name: /摆烂\s*\/\s*休息/ })
+    await expect(restButtonRestored).toBeVisible()
+    const isDisabled = await restButtonRestored.evaluate((el) => el.hasAttribute('disabled'))
+    expect(isDisabled).toBe(true)
+  } finally {
+    await newContext.close()
+  }
+})

@@ -14,12 +14,24 @@
  *
  *  注意：localStorage 不提供跨 key 原子事务，本模块尽量降低数据丢失风险，
  *        但不宣称实现了真正的原子提交。
+ *
+ *  W1-B 参数化改造：新增 checkKeyStatusByKeys / hasSaveByKeys / loadSaveByKeys /
+ *  writeSaveByKeys / deleteSaveByKeys 五个参数化导出函数。现有 loadSave / writeSave /
+ *  deleteSave / hasSave 改为委托调用，签名、返回类型与行为逐字不变。
  */
 
 import type { GameSave, SaveLoadResult, SaveWriteResult } from './saveTypes'
 import { SAVE_KEY_PRIMARY, SAVE_KEY_TEMP } from './saveTypes'
 import { serializeSave, deserializeSave } from './saveSerializer'
 import { validateGameSave } from './saveValidator'
+
+/** key 状态五态（与 SaveLoadResult.status 对齐） */
+export type KeyStatus =
+  | 'valid'
+  | 'corrupted'
+  | 'incompatible'
+  | 'empty'
+  | 'read_error'
 
 /** 检测 localStorage 读取是否可用
  *
@@ -121,40 +133,65 @@ function removeKey(key: string): string | null {
  *  - 'empty'：该 key 不存在
  *  - 'read_error'：读取失败
  */
-function checkKeyStatus(key: string):
-  | 'valid'
-  | 'corrupted'
-  | 'incompatible'
-  | 'empty'
-  | 'read_error' {
+function checkKeyStatus(key: string): KeyStatus {
   const rawResult = readRaw(key)
   if (!rawResult.ok) return 'read_error'
   if (rawResult.value === null) return 'empty'
   const desResult = deserializeSave(rawResult.value)
-  return desResult.status
+  return desResult.status as KeyStatus
 }
 
-/** 读取本局存档
+// ---------------------------------------------------------------------------
+// W1-B 参数化函数（五个）：保留所有安全语义，把常量 key 换成参数
+// ---------------------------------------------------------------------------
+
+/** 分别检查传入的主 key 和临时 key 的状态（只读、不修改存储）
  *
- *  读取顺序：主 key → 临时 key → 不存在/损坏。
- *  返回 SaveLoadResult，明确区分各种情况。
- *
- *  分支表（主状态 → 临时状态 → 返回）：
- *  - valid → 任意 → valid（主存档直接返回）
- *  - incompatible → 任意 → incompatible（主存档不兼容不回退）
- *  - corrupted → valid → valid（临时存档有效，提升为主存档）
- *  - corrupted → incompatible → corrupted（主损坏优先报告）
- *  - corrupted → corrupted → corrupted（双损坏）
- *  - corrupted → empty → corrupted（仅主损坏）
- *  - empty → valid → valid（临时有效，提升为主存档）
- *  - empty → incompatible → incompatible（仅临时不兼容）
- *  - empty → corrupted → corrupted（仅临时损坏）
- *  - empty → empty → empty（无存档）
- *  - read_error → 任意 → read_error
+ *  两个 key 独立检查，互不影响。只做状态判定，不执行临时→主提升。
  */
-export function loadSave(): SaveLoadResult {
+export function checkKeyStatusByKeys(
+  primaryKey: string,
+  tempKey: string,
+): { primary: KeyStatus; temp: KeyStatus } {
+  return {
+    primary: checkKeyStatus(primaryKey),
+    temp: checkKeyStatus(tempKey),
+  }
+}
+
+/** 只做有效性检查，不修改存储。必要时读取临时 key，但不写入、不删除、不提升临时 key。
+ *
+ *  严格复刻现有 hasSave 的主/临时检查顺序与状态分支：
+ *   - 主 key valid → true；
+ *   - 主 key incompatible / read_error → 一律 false（不回退）；
+ *   - 主 key corrupted / empty → 才检查临时 key，仅返回临时检查结果。
+ */
+export function hasSaveByKeys(
+  primaryKey: string,
+  tempKey: string,
+): boolean {
+  const primaryStatus = checkKeyStatus(primaryKey)
+  if (primaryStatus === 'valid') return true
+  if (primaryStatus === 'incompatible') return false
+  if (primaryStatus === 'read_error') return false
+  // 主不存在或损坏 → 检查临时
+  const tempStatus = checkKeyStatus(tempKey)
+  return tempStatus === 'valid'
+}
+
+/** 加载指定主/临时 key 下的存档（完整复刻 loadSave 的 11 条状态分支）
+ *
+ *  提升时序（主 empty/corrupted + 临时 valid）：
+ *    1. writeRaw(主, 临时raw) 成功 → removeKey(临时)
+ *    2. writeRaw 失败 → 保留临时 key，返回临时 valid 数据
+ *  与原 loadSave 逐字保持一致。
+ */
+export function loadSaveByKeys(
+  primaryKey: string,
+  tempKey: string,
+): SaveLoadResult {
   // 读取失败直接返回，不做可用性预判断（读和写的可用性可能不同）
-  const primaryResult = readRaw(SAVE_KEY_PRIMARY)
+  const primaryResult = readRaw(primaryKey)
   if (!primaryResult.ok) {
     return { status: 'read_error', error: primaryResult.error }
   }
@@ -178,7 +215,7 @@ export function loadSave(): SaveLoadResult {
   }
 
   // 主存档不存在或损坏 → 尝试临时 key
-  const tempResult = readRaw(SAVE_KEY_TEMP)
+  const tempResult = readRaw(tempKey)
   if (!tempResult.ok) {
     // 临时 key 读取失败
     if (primaryDesResult && primaryDesResult.status === 'corrupted') {
@@ -207,9 +244,9 @@ export function loadSave(): SaveLoadResult {
     // 临时存档有效，将其提升为主存档
     // 安全保证：只有当主存档不存在或损坏时才会走到这里，
     //         不会用临时存档覆盖一个有效的主存档
-    const promoteErr = writeRaw(SAVE_KEY_PRIMARY, tempRaw)
+    const promoteErr = writeRaw(primaryKey, tempRaw)
     if (!promoteErr) {
-      removeKey(SAVE_KEY_TEMP)
+      removeKey(tempKey)
     }
     return tempDesResult
   }
@@ -247,20 +284,15 @@ export function loadSave(): SaveLoadResult {
   }
 }
 
-/** 写入本局存档（两步法，尽量保证新存档写入失败时旧存档仍可用）
+/** 两步写入指定主/临时 key（完整复刻 writeSave 安全策略）
  *
- *  流程：
- *  1. 结构校验（运行时安全网，确保即将写入的数据合法）
- *  2. 序列化数据
- *  3. 写入临时 key
- *  4. 回读临时 key 并校验（字符串比对 + 反序列化验证）
- *  5. 写入主 key
- *  6. 删除临时 key
- *
- *  任何步骤失败都不会删除已有主存档。
- *  验证失败（步骤 4）时会清理临时 key，保证原有主存档不受影响。
+ *  主 key 写入失败时**保留已验证的临时 key**，供下次 loadSave 提升。
+ *  主 key 写入成功后删除临时 key；删失败不改变返回 success 行为。
  */
-export function writeSave(save: GameSave): SaveWriteResult {
+export function writeSaveByKeys(
+  keys: { primary: string; temp: string },
+  save: GameSave,
+): SaveWriteResult {
   // 步骤 0：运行时结构校验（防御性检查）
   // TypeScript 在编译期保证类型，但运行时可能因 bug 或外部注入导致数据异常
   const validation = validateGameSave(save)
@@ -286,7 +318,7 @@ export function writeSave(save: GameSave): SaveWriteResult {
   }
 
   // 步骤 2：写入临时 key
-  const tempWriteErr = writeRaw(SAVE_KEY_TEMP, serialized)
+  const tempWriteErr = writeRaw(keys.temp, serialized)
   if (tempWriteErr) {
     // 临时写入失败，主存档不受影响
     return { status: 'error', error: tempWriteErr }
@@ -294,28 +326,28 @@ export function writeSave(save: GameSave): SaveWriteResult {
 
   // 步骤 3：回读校验
   // 3a. 确认能读回来
-  const tempReadResult = readRaw(SAVE_KEY_TEMP)
+  const tempReadResult = readRaw(keys.temp)
   if (!tempReadResult.ok) {
     // 回读失败，尝试清理临时 key，主存档不受影响
-    removeKey(SAVE_KEY_TEMP)
+    removeKey(keys.temp)
     return { status: 'error', error: `回读校验失败: ${tempReadResult.error}` }
   }
   const tempReadBack = tempReadResult.value
   if (tempReadBack === null) {
-    removeKey(SAVE_KEY_TEMP)
+    removeKey(keys.temp)
     return { status: 'error', error: '回读校验失败：临时 key 为空' }
   }
 
   // 3b. 字符串比对（确保写入的数据和读回的数据完全一致）
   if (tempReadBack !== serialized) {
-    removeKey(SAVE_KEY_TEMP)
+    removeKey(keys.temp)
     return { status: 'error', error: '回读校验失败：数据不一致' }
   }
 
   // 3c. 反序列化验证（确保回读的数据确实是合法存档）
   const tempVerifyResult = deserializeSave(tempReadBack)
   if (tempVerifyResult.status !== 'valid') {
-    removeKey(SAVE_KEY_TEMP)
+    removeKey(keys.temp)
     return {
       status: 'error',
       error: `回读校验失败：回读数据不合法 (${tempVerifyResult.status})`,
@@ -323,7 +355,7 @@ export function writeSave(save: GameSave): SaveWriteResult {
   }
 
   // 步骤 4：写入主 key
-  const primaryWriteErr = writeRaw(SAVE_KEY_PRIMARY, serialized)
+  const primaryWriteErr = writeRaw(keys.primary, serialized)
   if (primaryWriteErr) {
     // 主 key 写入失败，但临时 key 里有有效数据
     // 不删除临时 key，下次读取时会自动提升为主存档
@@ -331,24 +363,22 @@ export function writeSave(save: GameSave): SaveWriteResult {
   }
 
   // 步骤 5：删除临时 key
-  removeKey(SAVE_KEY_TEMP)
+  removeKey(keys.temp)
 
   return { status: 'success' }
 }
 
-/** 删除本局存档
+/** 删除指定主/临时 key（先临时后主，第一步失败即停）
  *
- *  同时删除主 key 和临时 key。
- *  删除失败不会抛异常，只返回错误信息。
- *
- *  删除顺序（安全优先）：
- *    1. 先删临时 key — 失败则立即返回，不碰主 key
- *    2. 再删主 key — 失败则主 key 保留，返回错误
- *  原则：任何一步失败都要尽可能保留主存档。
+ *  严格复刻 deleteSave 的错误消息格式（中文冒号）与返回类型 SaveWriteResult。
+ *  临时 key 删除失败 → 返回 error，主 key 未触碰。
+ *  主 key 删除失败 → 返回 error，临时已删。
  */
-export function deleteSave(): SaveWriteResult {
+export function deleteSaveByKeys(
+  keys: { primary: string; temp: string },
+): SaveWriteResult {
   // 第一步：删除临时存档
-  const tempError = removeKey(SAVE_KEY_TEMP)
+  const tempError = removeKey(keys.temp)
   if (tempError) {
     return {
       status: 'error',
@@ -357,7 +387,7 @@ export function deleteSave(): SaveWriteResult {
   }
 
   // 第二步：删除主存档
-  const primaryError = removeKey(SAVE_KEY_PRIMARY)
+  const primaryError = removeKey(keys.primary)
   if (primaryError) {
     return {
       status: 'error',
@@ -368,33 +398,48 @@ export function deleteSave(): SaveWriteResult {
   return { status: 'success' }
 }
 
+// ---------------------------------------------------------------------------
+// 现有公开函数：保留签名与行为，委托给参数化函数
+// ---------------------------------------------------------------------------
+
+/** 读取本局存档
+ *
+ *  委托给 loadSaveByKeys(SAVE_KEY_PRIMARY, SAVE_KEY_TEMP)。
+ *  签名、返回类型、行为与 W1-B 改造前逐字保持一致。
+ */
+export function loadSave(): SaveLoadResult {
+  return loadSaveByKeys(SAVE_KEY_PRIMARY, SAVE_KEY_TEMP)
+}
+
+/** 写入本局存档（两步法）
+ *
+ *  委托给 writeSaveByKeys({primary: SAVE_KEY_PRIMARY, temp: SAVE_KEY_TEMP}, save)。
+ *  签名、返回类型、行为与 W1-B 改造前逐字保持一致。
+ */
+export function writeSave(save: GameSave): SaveWriteResult {
+  return writeSaveByKeys(
+    { primary: SAVE_KEY_PRIMARY, temp: SAVE_KEY_TEMP },
+    save,
+  )
+}
+
+/** 删除本局存档（先临时后主）
+ *
+ *  委托给 deleteSaveByKeys({primary: SAVE_KEY_PRIMARY, temp: SAVE_KEY_TEMP})。
+ *  签名、返回类型、行为与 W1-B 改造前逐字保持一致。
+ */
+export function deleteSave(): SaveWriteResult {
+  return deleteSaveByKeys({
+    primary: SAVE_KEY_PRIMARY,
+    temp: SAVE_KEY_TEMP,
+  })
+}
+
 /** 检查是否存在可正常加载的有效存档
  *
- *  语义：主存档或临时存档中，是否存在一个能被当前版本正常解析、可继续游戏的存档。
- *
- *  返回规则（与 loadSave 的成功条件一致）：
- *  - 主存档有效 → true
- *  - 主存档不兼容 → false（不回退，与 loadSave 策略一致）
- *  - 主存档损坏/不存在 + 临时存档有效 → true
- *  - 主存档损坏/不存在 + 临时存档损坏/不兼容/不存在 → false
- *  - 读取失败 → false
- *
- *  只做有效性检查，不返回数据，也不会修改存储内容。
- *  损坏数据、版本不兼容的数据不会被误判为有效存档。
- *
- *  如需更细的状态信息（损坏/不兼容/空/读错误），请使用 loadSave()。
+ *  委托给 hasSaveByKeys(SAVE_KEY_PRIMARY, SAVE_KEY_TEMP)。
+ *  签名、返回类型、行为与 W1-B 改造前逐字保持一致。
  */
 export function hasSave(): boolean {
-  // 主 key 有效 → 直接返回 true
-  const primaryStatus = checkKeyStatus(SAVE_KEY_PRIMARY)
-  if (primaryStatus === 'valid') return true
-
-  // 主 key 读取失败 / 不兼容 → 都不算有有效存档
-  // 读取失败时不回退检查临时 key（与 loadSave 策略一致：主 key 读取失败直接返回 read_error）
-  if (primaryStatus === 'read_error' || primaryStatus === 'incompatible') return false
-
-  // 主 key 不存在或损坏 → 检查临时 key
-  // 只有临时 key 有效才算有存档；损坏、不兼容、读错误都不算
-  const tempStatus = checkKeyStatus(SAVE_KEY_TEMP)
-  return tempStatus === 'valid'
+  return hasSaveByKeys(SAVE_KEY_PRIMARY, SAVE_KEY_TEMP)
 }
