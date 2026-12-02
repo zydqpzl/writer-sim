@@ -33,3 +33,6 @@ export {
 export * from './worldSaveStorage'
 export * from './worldLegacyStorage'
 export * from './worldLifecycle'
+
+// W1-C 迁移模块：仅追加导出
+export * from './saveMigration'
