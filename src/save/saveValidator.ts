@@ -9,11 +9,27 @@
  *  校验深度分层：
  *  - 根级字段：严格校验（schemaVersion, runId, savedAt 等）
  *  - GameState 核心字段：严格校验（day, slot, stats, actedThisSlot 等）
- *  - 嵌套对象/数组：结构级校验（存在 + 类型正确，不深入每个元素的每个字段）
- *  - 纯业务数据：宽松校验（数组元素是对象即可，不逐个字段深挖）
+ *  - 关键嵌套结构：按实际运行依赖深入校验（pathScores、activeTraits、项目/市场、背包、平台生态、作者档案）
+ *  - 其他嵌套对象/数组：结构级或宽松校验，避免无必要的业务规则校验
  */
 
 import { SAVE_SCHEMA_VERSION } from './saveTypes'
+import type { ActionType, LifePath } from '../types/game'
+import type {
+  AuthorEvolutionStage,
+  BackgroundTagCategory,
+  MainGenre,
+  MemeReputation,
+  ProfessionType,
+  ProjectPhase,
+} from '../types/career'
+import type { CardGenre, CardQuality } from '../types/event'
+import type {
+  BoardType,
+  NPCCreatorStatus,
+  NPCCreatorStyle,
+  NovelPlatformId,
+} from '../types/platform'
 
 /** 校验错误信息 */
 export interface ValidationError {
@@ -42,6 +58,116 @@ function isValidNumber(value: unknown): value is number {
 /** 校验一个值是否为字符串且非空 */
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
+}
+
+/** 与 GameState 的路线及行动类型保持同步；Record 确保类型新增时校验白名单也必须更新。 */
+const LIFE_PATHS: Record<LifePath, true> = {
+  BIG_CITY_CREATOR: true,
+  HOMETOWN_KOL: true,
+  SUBCULTURE_GURU: true,
+  REALITY_COMPROMISE: true,
+  BALANCED: true,
+}
+
+const PROFESSION_TYPES: Record<ProfessionType, true> = {
+  WRITER: true,
+  UP_HOST: true,
+  FILM_CREATOR: true,
+}
+
+const PROJECT_PHASES: Record<ProjectPhase, true> = {
+  CONCEPT: true,
+  DEVELOPING: true,
+  LAUNCHED: true,
+  COMPLETED: true,
+  ABANDONED: true,
+}
+
+const MAIN_GENRES: Record<MainGenre, true> = {
+  XUANHUAN: true,
+  URBAN: true,
+  SCI_FI: true,
+  SUSPENSE: true,
+  GAME: true,
+  HISTORY: true,
+}
+
+const CARD_QUALITIES: Record<CardQuality, true> = {
+  普通: true,
+  稀有: true,
+  史诗: true,
+  传说: true,
+}
+
+const CARD_GENRES: Record<CardGenre, true> = {
+  人物观察: true,
+  喜剧: true,
+  情感: true,
+  世界观: true,
+  哲思: true,
+  社会观察: true,
+  同人: true,
+}
+
+const NOVEL_PLATFORM_IDS: Record<NovelPlatformId, true> = {
+  ZHONGDIAN: true,
+  KUAIYUE: true,
+  SUCHUAN: true,
+  LVJIANG: true,
+}
+
+const NPC_CREATOR_STYLES: Record<NPCCreatorStyle, true> = {
+  SPEED_RUN: true,
+  QUALITY_MONSTER: true,
+  DRAMA_QUEEN: true,
+  SLACKER: true,
+  TURTLE: true,
+}
+
+const NPC_CREATOR_STATUSES: Record<NPCCreatorStatus, true> = {
+  ACTIVE: true,
+  HIATUS: true,
+  COMPLETED: true,
+  ABANDONED: true,
+}
+
+const BOARD_TYPES: Record<BoardType, true> = {
+  NEW_BOOK: true,
+  MONTHLY_TICKET: true,
+  RECOMMEND: true,
+  READING: true,
+}
+
+const AUTHOR_EVOLUTION_STAGES: Record<AuthorEvolutionStage, true> = {
+  NEWBIE: true,
+  RISING_STAR: true,
+  MASTER: true,
+  LEGEND: true,
+}
+
+const BACKGROUND_TAG_CATEGORIES: Record<BackgroundTagCategory, true> = {
+  EDUCATION: true,
+  PROFESSION: true,
+  FAMILY: true,
+  PAST_WRITING: true,
+}
+
+const MEME_REPUTATIONS: Record<MemeReputation, true> = {
+  LEGEND: true,
+  INFAMOUS: true,
+  FUNNY: true,
+}
+
+const VALID_ACTIONS: Record<ActionType, true> = {
+  work: true,
+  social: true,
+  family: true,
+  rest: true,
+  consume: true,
+  parttime: true,
+  subculture: true,
+  hometown_parttime: true,
+  leave: true,
 }
 
 /** 校验 PlayerStats 七个核心属性 */
@@ -73,10 +199,122 @@ function validatePlayerStats(
   }
 }
 
+/** 校验人生路线倾向分数：五条路线都必须存在且为有限数字。 */
+function validatePathScores(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!isPlainObject(value)) {
+    errors.push({ path: basePath, message: '必须是对象' })
+    return
+  }
+
+  for (const path of Object.keys(LIFE_PATHS) as LifePath[]) {
+    if (!isValidNumber(value[path])) {
+      errors.push({
+        path: `${basePath}.${path}`,
+        message: '必须是有效数字',
+      })
+    }
+  }
+}
+
+/** 校验当前生效的状态特质及其效果结构。 */
+function validateActiveTraits(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+
+  const validTraitTypes = new Set(['BUFF', 'DEBUFF'])
+  const numericEffectFields = [
+    'energyMaxDelta',
+    'stressMaxDelta',
+    'healthDeltaPerDay',
+    'stressDeltaPerDay',
+  ] as const
+
+  for (let i = 0; i < value.length; i++) {
+    const trait = value[i]
+    const traitPath = `${basePath}[${i}]`
+    if (!isPlainObject(trait)) {
+      errors.push({ path: traitPath, message: '特质条目必须是对象' })
+      continue
+    }
+
+    for (const field of ['id', 'name', 'description'] as const) {
+      if (typeof trait[field] !== 'string') {
+        errors.push({
+          path: `${traitPath}.${field}`,
+          message: '必须是字符串',
+        })
+      }
+    }
+
+    if (typeof trait.type !== 'string' || !validTraitTypes.has(trait.type)) {
+      errors.push({
+        path: `${traitPath}.type`,
+        message: 'type 必须是 BUFF 或 DEBUFF',
+      })
+    }
+
+    if (!isValidNumber(trait.durationDays)) {
+      errors.push({
+        path: `${traitPath}.durationDays`,
+        message: '必须是有效数字',
+      })
+    }
+
+    if (!isPlainObject(trait.effects)) {
+      errors.push({ path: `${traitPath}.effects`, message: '必须是对象' })
+      continue
+    }
+
+    for (const field of numericEffectFields) {
+      if (
+        trait.effects[field] !== undefined &&
+        !isValidNumber(trait.effects[field])
+      ) {
+        errors.push({
+          path: `${traitPath}.effects.${field}`,
+          message: '必须是有效数字',
+        })
+      }
+    }
+
+    if (trait.effects.disableActions !== undefined) {
+      if (!Array.isArray(trait.effects.disableActions)) {
+        errors.push({
+          path: `${traitPath}.effects.disableActions`,
+          message: '必须是行动类型数组',
+        })
+      } else {
+        for (let j = 0; j < trait.effects.disableActions.length; j++) {
+          const action = trait.effects.disableActions[j]
+          if (
+            typeof action !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(VALID_ACTIONS, action)
+          ) {
+            errors.push({
+              path: `${traitPath}.effects.disableActions[${j}]`,
+              message: '行动类型无效',
+            })
+          }
+        }
+      }
+    }
+  }
+}
+
 /** 校验 careerProjects 数组
  *
- *  深度：检查每个项目的顶层标识字段和三维质量。
- *  不深挖：metrics / stats 的内部字段、WriterProject 扩展字段等。
+ *  深度：检查通用项目字段，以及 metrics / stats 的必需数值字段。
+ *  不深挖：WriterProject 等职业专属扩展字段；不限制数值业务范围。
  */
 function validateCareerProjects(
   value: unknown,
@@ -98,9 +336,8 @@ function validateCareerProjects(
       errors.push({ path: `${itemPath}.id`, message: '必须是非空字符串' })
     }
     if (
-      item.professionType !== 'WRITER' &&
-      item.professionType !== 'UP_HOST' &&
-      item.professionType !== 'FILM_CREATOR'
+      typeof item.professionType !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(PROFESSION_TYPES, item.professionType)
     ) {
       errors.push({
         path: `${itemPath}.professionType`,
@@ -110,8 +347,11 @@ function validateCareerProjects(
     if (typeof item.title !== 'string') {
       errors.push({ path: `${itemPath}.title`, message: '必须是字符串' })
     }
-    if (typeof item.phase !== 'string') {
-      errors.push({ path: `${itemPath}.phase`, message: '必须是字符串' })
+    if (
+      typeof item.phase !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(PROJECT_PHASES, item.phase)
+    ) {
+      errors.push({ path: `${itemPath}.phase`, message: 'phase 值无效' })
     }
     if (!isValidNumber(item.dayCreated)) {
       errors.push({
@@ -119,42 +359,466 @@ function validateCareerProjects(
         message: '必须是有效数字',
       })
     }
-    // 三维核心质量
-    const qualityFields = ['quality', 'commerciality', 'memeValue'] as const
-    for (const f of qualityFields) {
-      if (!isValidNumber(item[f])) {
+    if (item.dayLaunched !== undefined && !isValidNumber(item.dayLaunched)) {
+      errors.push({
+        path: `${itemPath}.dayLaunched`,
+        message: '必须是有效数字',
+      })
+    }
+
+    // 三维核心质量与生产进度：只检查有限数字，不限制范围。
+    const numericFields = [
+      'quality',
+      'commerciality',
+      'memeValue',
+      'progress',
+      'totalWorkload',
+    ] as const
+    for (const field of numericFields) {
+      if (!isValidNumber(item[field])) {
         errors.push({
-          path: `${itemPath}.${f}`,
+          path: `${itemPath}.${field}`,
           message: '必须是有效数字',
         })
       }
     }
-    if (!isValidNumber(item.progress)) {
-      errors.push({
-        path: `${itemPath}.progress`,
-        message: '必须是有效数字',
-      })
-    }
-    if (!isValidNumber(item.totalWorkload)) {
-      errors.push({
-        path: `${itemPath}.totalWorkload`,
-        message: '必须是有效数字',
-      })
-    }
+
+    const metricFields = [
+      'viewsOrReaders',
+      'fanConversionRate',
+      'hypeDecay',
+      'currentHype',
+    ] as const
     if (!isPlainObject(item.metrics)) {
       errors.push({ path: `${itemPath}.metrics`, message: '必须是对象' })
+    } else {
+      for (const field of metricFields) {
+        if (!isValidNumber(item.metrics[field])) {
+          errors.push({
+            path: `${itemPath}.metrics.${field}`,
+            message: '必须是有效数字',
+          })
+        }
+      }
     }
+
+    const statFields = [
+      'totalRevenue',
+      'totalFansGained',
+      'bugOrControversy',
+      'ipValue',
+    ] as const
     if (!isPlainObject(item.stats)) {
       errors.push({ path: `${itemPath}.stats`, message: '必须是对象' })
+    } else {
+      for (const field of statFields) {
+        if (!isValidNumber(item.stats[field])) {
+          errors.push({
+            path: `${itemPath}.stats.${field}`,
+            message: '必须是有效数字',
+          })
+        }
+      }
     }
   }
 }
 
-/** 校验 platformEcosystem
- *
- *  深度：检查 5 个子数组是否存在且为数组类型。
- *  不深挖：每个子数组元素的内部字段（NPC 数据、榜单条目等）。
- */
+/** 校验市场趋势：必需字段、题材/标签数组及饱和度映射。 */
+function validateMarketTrend(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!isPlainObject(value)) {
+    errors.push({ path: basePath, message: '必须是对象' })
+    return
+  }
+
+  if (typeof value.id !== 'string') {
+    errors.push({ path: `${basePath}.id`, message: '必须是字符串' })
+  }
+  if (typeof value.name !== 'string') {
+    errors.push({ path: `${basePath}.name`, message: '必须是字符串' })
+  }
+
+  if (!Array.isArray(value.hotGenres)) {
+    errors.push({ path: `${basePath}.hotGenres`, message: '必须是题材数组' })
+  } else {
+    for (let i = 0; i < value.hotGenres.length; i++) {
+      const genre = value.hotGenres[i]
+      if (
+        typeof genre !== 'string' ||
+        !Object.prototype.hasOwnProperty.call(MAIN_GENRES, genre)
+      ) {
+        errors.push({
+          path: `${basePath}.hotGenres[${i}]`,
+          message: '题材类型无效',
+        })
+      }
+    }
+  }
+
+  for (const field of ['hotTags', 'hotGimmicks'] as const) {
+    if (!Array.isArray(value[field])) {
+      errors.push({ path: `${basePath}.${field}`, message: '必须是字符串数组' })
+    } else {
+      for (let i = 0; i < value[field].length; i++) {
+        if (typeof value[field][i] !== 'string') {
+          errors.push({
+            path: `${basePath}.${field}[${i}]`,
+            message: '数组元素必须是字符串',
+          })
+        }
+      }
+    }
+  }
+
+  if (!isValidNumber(value.decayDays)) {
+    errors.push({ path: `${basePath}.decayDays`, message: '必须是有效数字' })
+  }
+
+  if (!isPlainObject(value.saturation)) {
+    errors.push({ path: `${basePath}.saturation`, message: '必须是对象' })
+  } else {
+    for (const key of Object.keys(value.saturation)) {
+      if (!isValidNumber(value.saturation[key])) {
+        errors.push({
+          path: `${basePath}.saturation.${key}`,
+          message: '必须是有效数字',
+        })
+      }
+    }
+  }
+
+  for (const field of ['favoredGenre', 'tone'] as const) {
+    if (value[field] !== undefined && typeof value[field] !== 'string') {
+      errors.push({ path: `${basePath}.${field}`, message: '必须是字符串' })
+    }
+  }
+}
+
+/** 校验字符串数组；只检查元素类型，不校验内容语义。 */
+function validateStringArray(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是字符串数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== 'string') {
+      errors.push({ path: `${basePath}[${i}]`, message: '数组元素必须是字符串' })
+    }
+  }
+}
+
+/** 校验普通对象中的所有数值映射项。 */
+function validateNumberRecord(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!isPlainObject(value)) {
+    errors.push({ path: basePath, message: '必须是对象' })
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (!isValidNumber(value[key])) {
+      errors.push({ path: `${basePath}.${key}`, message: '必须是有效数字' })
+    }
+  }
+}
+
+/** 校验灵感卡牌背包：按 InspirationCard 类型检查卡牌本体。 */
+function validateInventory(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    const card = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(card)) {
+      errors.push({ path, message: '卡牌必须是对象' })
+      continue
+    }
+    for (const field of ['id', 'name', 'description'] as const) {
+      if (typeof card[field] !== 'string') {
+        errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+      }
+    }
+    if (
+      typeof card.quality !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(CARD_QUALITIES, card.quality)
+    ) {
+      errors.push({ path: `${path}.quality`, message: '卡牌稀有度无效' })
+    }
+    if (
+      typeof card.genre !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(CARD_GENRES, card.genre)
+    ) {
+      errors.push({ path: `${path}.genre`, message: '卡牌题材无效' })
+    }
+    for (const field of ['viralRate', 'familyApprovalCost'] as const) {
+      if (card[field] !== undefined && !isValidNumber(card[field])) {
+        errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
+      }
+    }
+  }
+}
+
+/** 校验写作灵感背包。 */
+function validateInspirations(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    const inspiration = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(inspiration)) {
+      errors.push({ path, message: '灵感条目必须是对象' })
+      continue
+    }
+    for (const field of ['id', 'name', 'description', 'source'] as const) {
+      if (typeof inspiration[field] !== 'string') {
+        errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+      }
+    }
+    if (!isPlainObject(inspiration.statBonus)) {
+      errors.push({ path: `${path}.statBonus`, message: '必须是对象' })
+    } else {
+      for (const field of ['quality', 'commerciality', 'memeValue'] as const) {
+        if (
+          inspiration.statBonus[field] !== undefined &&
+          !isValidNumber(inspiration.statBonus[field])
+        ) {
+          errors.push({
+            path: `${path}.statBonus.${field}`,
+            message: '必须是有效数字',
+          })
+        }
+      }
+    }
+    if (inspiration.specialTag !== undefined && typeof inspiration.specialTag !== 'string') {
+      errors.push({ path: `${path}.specialTag`, message: '必须是字符串' })
+    }
+  }
+}
+
+/** 校验已解锁的作者梗。 */
+function validateUnlockedMemes(
+  value: unknown,
+  errors: ValidationError[],
+  basePath: string,
+): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    const meme = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(meme)) {
+      errors.push({ path, message: '作者梗必须是对象' })
+      continue
+    }
+    for (const field of ['id', 'name', 'originBookTitle'] as const) {
+      if (typeof meme[field] !== 'string') {
+        errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+      }
+    }
+    if (
+      typeof meme.reputation !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(MEME_REPUTATIONS, meme.reputation)
+    ) {
+      errors.push({ path: `${path}.reputation`, message: '作者梗口碑类型无效' })
+    }
+    if (!isValidNumber(meme.usageCount)) {
+      errors.push({ path: `${path}.usageCount`, message: '必须是有效数字' })
+    }
+    if (meme.lastUsedDay !== undefined && !isValidNumber(meme.lastUsedDay)) {
+      errors.push({ path: `${path}.lastUsedDay`, message: '必须是有效数字' })
+    }
+  }
+}
+
+/** 校验平台生态中的 NPC 同行数组。 */
+function validatePlatformNpcs(value: unknown, errors: ValidationError[], basePath: string): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  const numericFields = [
+    'hype', 'wordCount', 'quality', 'commerciality', 'memeValue',
+    'readerRetention', 'consecutiveDailyUpdates', 'bookAgeDays', 'relationship',
+  ] as const
+  for (let i = 0; i < value.length; i++) {
+    const npc = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(npc)) {
+      errors.push({ path, message: 'NPC 条目必须是对象' })
+      continue
+    }
+    for (const field of ['id', 'name', 'currentBookTitle'] as const) {
+      if (typeof npc[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+    }
+    if (typeof npc.style !== 'string' || !Object.prototype.hasOwnProperty.call(NPC_CREATOR_STYLES, npc.style)) {
+      errors.push({ path: `${path}.style`, message: 'NPC 风格无效' })
+    }
+    if (typeof npc.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, npc.platformId)) {
+      errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
+    }
+    if (typeof npc.status !== 'string' || !Object.prototype.hasOwnProperty.call(NPC_CREATOR_STATUSES, npc.status)) {
+      errors.push({ path: `${path}.status`, message: 'NPC 状态无效' })
+    }
+    for (const field of numericFields) {
+      if (!isValidNumber(npc[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
+    }
+    if (typeof npc.hasMetPlayer !== 'boolean') errors.push({ path: `${path}.hasMetPlayer`, message: '必须是布尔值' })
+  }
+}
+
+/** 校验平台榜单及其条目。 */
+function validatePlatformLeaderboards(value: unknown, errors: ValidationError[], basePath: string): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    const board = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(board)) {
+      errors.push({ path, message: '榜单必须是对象' })
+      continue
+    }
+    if (typeof board.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, board.platformId)) {
+      errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
+    }
+    if (typeof board.boardType !== 'string' || !Object.prototype.hasOwnProperty.call(BOARD_TYPES, board.boardType)) {
+      errors.push({ path: `${path}.boardType`, message: '榜单类型无效' })
+    }
+    if (!isValidNumber(board.updatedDay)) errors.push({ path: `${path}.updatedDay`, message: '必须是有效数字' })
+    if (!Array.isArray(board.entries)) {
+      errors.push({ path: `${path}.entries`, message: '必须是数组' })
+    } else {
+      for (let j = 0; j < board.entries.length; j++) {
+        const entry = board.entries[j]
+        const entryPath = `${path}.entries[${j}]`
+        if (!isPlainObject(entry)) {
+          errors.push({ path: entryPath, message: '榜单条目必须是对象' })
+          continue
+        }
+        if (entry.type !== 'player' && entry.type !== 'npc') errors.push({ path: `${entryPath}.type`, message: '必须是 player 或 npc' })
+        for (const field of ['id', 'title', 'author'] as const) {
+          if (typeof entry[field] !== 'string') errors.push({ path: `${entryPath}.${field}`, message: '必须是字符串' })
+        }
+        for (const field of ['rank', 'score'] as const) {
+          if (!isValidNumber(entry[field])) errors.push({ path: `${entryPath}.${field}`, message: '必须是有效数字' })
+        }
+      }
+    }
+  }
+}
+
+/** 校验平台传闻。 */
+function validatePlatformRumors(value: unknown, errors: ValidationError[], basePath: string): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    const rumor = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(rumor)) {
+      errors.push({ path, message: '传闻条目必须是对象' })
+      continue
+    }
+    for (const field of ['id', 'text'] as const) {
+      if (typeof rumor[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+    }
+    if (!isValidNumber(rumor.day)) errors.push({ path: `${path}.day`, message: '必须是有效数字' })
+    if (typeof rumor.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, rumor.platformId)) {
+      errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
+    }
+    if (typeof rumor.involvesPlayer !== 'boolean') errors.push({ path: `${path}.involvesPlayer`, message: '必须是布尔值' })
+  }
+}
+
+/** 校验 NPC 对玩家的互动记录。 */
+function validatePlatformInteractions(value: unknown, errors: ValidationError[], basePath: string): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  const validTypes = { CHAPTER_REC: true, ROAST: true, PRAISE: true }
+  for (let i = 0; i < value.length; i++) {
+    const interaction = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(interaction)) {
+      errors.push({ path, message: '互动记录必须是对象' })
+      continue
+    }
+    for (const field of ['id', 'npcId', 'npcName', 'text'] as const) {
+      if (typeof interaction[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+    }
+    if (!isValidNumber(interaction.day)) errors.push({ path: `${path}.day`, message: '必须是有效数字' })
+    if (typeof interaction.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, interaction.platformId)) {
+      errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
+    }
+    if (typeof interaction.type !== 'string' || !Object.prototype.hasOwnProperty.call(validTypes, interaction.type)) {
+      errors.push({ path: `${path}.type`, message: '互动类型无效' })
+    }
+    if (interaction.effect !== undefined) {
+      if (!isPlainObject(interaction.effect)) {
+        errors.push({ path: `${path}.effect`, message: '必须是对象' })
+      } else {
+        for (const field of ['hype', 'retention', 'controversy', 'relationshipDelta'] as const) {
+          if (interaction.effect[field] !== undefined && !isValidNumber(interaction.effect[field])) {
+            errors.push({ path: `${path}.effect.${field}`, message: '必须是有效数字' })
+          }
+        }
+      }
+    }
+  }
+}
+
+/** 校验跨平台 meme 趋势。 */
+function validatePlatformMemeTrends(value: unknown, errors: ValidationError[], basePath: string): void {
+  if (!Array.isArray(value)) {
+    errors.push({ path: basePath, message: '必须是数组' })
+    return
+  }
+  for (let i = 0; i < value.length; i++) {
+    const trend = value[i]
+    const path = `${basePath}[${i}]`
+    if (!isPlainObject(trend)) {
+      errors.push({ path, message: 'meme 趋势必须是对象' })
+      continue
+    }
+    for (const field of ['memeId', 'memeName', 'originBookTitle'] as const) {
+      if (typeof trend[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+    }
+    for (const field of ['heat', 'references'] as const) {
+      if (!isValidNumber(trend[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
+    }
+    if (typeof trend.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, trend.platformId)) {
+      errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
+    }
+  }
+}
+
+/** 校验 platformEcosystem 的全部五类子数组及其元素结构。 */
 function validatePlatformEcosystem(
   value: unknown,
   errors: ValidationError[],
@@ -164,28 +828,14 @@ function validatePlatformEcosystem(
     errors.push({ path: basePath, message: '平台生态必须是对象' })
     return
   }
-  const arrayFields = [
-    'npcs',
-    'leaderboards',
-    'rumors',
-    'interactions',
-    'memeTrends',
-  ] as const
-  for (const f of arrayFields) {
-    if (!Array.isArray(value[f])) {
-      errors.push({
-        path: `${basePath}.${f}`,
-        message: '必须是数组',
-      })
-    }
-  }
+  validatePlatformNpcs(value.npcs, errors, `${basePath}.npcs`)
+  validatePlatformLeaderboards(value.leaderboards, errors, `${basePath}.leaderboards`)
+  validatePlatformRumors(value.rumors, errors, `${basePath}.rumors`)
+  validatePlatformInteractions(value.interactions, errors, `${basePath}.interactions`)
+  validatePlatformMemeTrends(value.memeTrends, errors, `${basePath}.memeTrends`)
 }
 
-/** 校验 authorProfile
- *
- *  深度：检查 penName、skills 五维、evolutionStage、backgrounds 数组。
- *  不深挖：skills.domainKnowledge、backgrounds 数组元素。
- */
+/** 校验作者档案中的身份履历与五维技能细节。 */
 function validateAuthorProfile(
   value: unknown,
   errors: ValidationError[],
@@ -195,49 +845,96 @@ function validateAuthorProfile(
     errors.push({ path: basePath, message: '作者档案必须是对象' })
     return
   }
-  if (typeof value.penName !== 'string') {
-    errors.push({ path: `${basePath}.penName`, message: '必须是字符串' })
+  if (typeof value.penName !== 'string') errors.push({ path: `${basePath}.penName`, message: '必须是字符串' })
+  if (typeof value.evolutionStage !== 'string' || !Object.prototype.hasOwnProperty.call(AUTHOR_EVOLUTION_STAGES, value.evolutionStage)) {
+    errors.push({ path: `${basePath}.evolutionStage`, message: '作者进化阶段无效' })
   }
+
   if (!isPlainObject(value.skills)) {
     errors.push({ path: `${basePath}.skills`, message: '必须是对象' })
   } else {
-    const skillFields = [
-      'prose',
-      'pacing',
-      'structure',
-      'marketInsight',
-    ] as const
-    for (const f of skillFields) {
-      if (!isValidNumber(value.skills[f])) {
-        errors.push({
-          path: `${basePath}.skills.${f}`,
-          message: '必须是有效数字',
-        })
-      }
+    for (const field of ['prose', 'pacing', 'structure', 'marketInsight'] as const) {
+      if (!isValidNumber(value.skills[field])) errors.push({ path: `${basePath}.skills.${field}`, message: '必须是有效数字' })
     }
-    if (!isPlainObject(value.skills.domainKnowledge)) {
-      errors.push({
-        path: `${basePath}.skills.domainKnowledge`,
-        message: '必须是对象',
-      })
-    }
+    validateNumberRecord(value.skills.domainKnowledge, errors, `${basePath}.skills.domainKnowledge`)
   }
+
   if (!Array.isArray(value.backgrounds)) {
     errors.push({ path: `${basePath}.backgrounds`, message: '必须是数组' })
-  }
-  if (typeof value.evolutionStage !== 'string') {
-    errors.push({
-      path: `${basePath}.evolutionStage`,
-      message: '必须是字符串',
-    })
+  } else {
+    for (let i = 0; i < value.backgrounds.length; i++) {
+      const background = value.backgrounds[i]
+      const path = `${basePath}.backgrounds[${i}]`
+      if (!isPlainObject(background)) {
+        errors.push({ path, message: '履历条目必须是对象' })
+        continue
+      }
+      for (const field of ['id', 'name', 'description'] as const) {
+        if (typeof background[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
+      }
+      if (typeof background.category !== 'string' || !Object.prototype.hasOwnProperty.call(BACKGROUND_TAG_CATEGORIES, background.category)) {
+        errors.push({ path: `${path}.category`, message: '履历分类无效' })
+      }
+      if (!isPlainObject(background.skillModifiers)) {
+        errors.push({ path: `${path}.skillModifiers`, message: '必须是对象' })
+      } else {
+        for (const field of ['prose', 'pacing', 'structure', 'marketInsight'] as const) {
+          if (background.skillModifiers[field] !== undefined && !isValidNumber(background.skillModifiers[field])) {
+            errors.push({ path: `${path}.skillModifiers.${field}`, message: '必须是有效数字' })
+          }
+        }
+        if (background.skillModifiers.domainKnowledge !== undefined) {
+          validateNumberRecord(background.skillModifiers.domainKnowledge, errors, `${path}.skillModifiers.domainKnowledge`)
+        }
+      }
+      if (!Array.isArray(background.genreSynergies)) {
+        errors.push({ path: `${path}.genreSynergies`, message: '必须是数组' })
+      } else {
+        for (let j = 0; j < background.genreSynergies.length; j++) {
+          const synergy = background.genreSynergies[j]
+          const synergyPath = `${path}.genreSynergies[${j}]`
+          if (!isPlainObject(synergy)) {
+            errors.push({ path: synergyPath, message: '题材加成必须是对象' })
+            continue
+          }
+          if (typeof synergy.targetGenre !== 'string' || !Object.prototype.hasOwnProperty.call(MAIN_GENRES, synergy.targetGenre)) {
+            errors.push({ path: `${synergyPath}.targetGenre`, message: '题材类型无效' })
+          }
+          for (const field of ['qualityBonus', 'commercialityBonus', 'retentionBonus'] as const) {
+            if (field === 'qualityBonus' && !isValidNumber(synergy[field])) {
+              errors.push({ path: `${synergyPath}.${field}`, message: '必须是有效数字' })
+            } else if (field !== 'qualityBonus' && synergy[field] !== undefined && !isValidNumber(synergy[field])) {
+              errors.push({ path: `${synergyPath}.${field}`, message: '必须是有效数字' })
+            }
+          }
+          validateStringArray(synergy.uniqueReaderComments, errors, `${synergyPath}.uniqueReaderComments`)
+          if (typeof synergy.synergyName !== 'string') errors.push({ path: `${synergyPath}.synergyName`, message: '必须是字符串' })
+          if (synergy.requiredDomain !== undefined) {
+            if (!isPlainObject(synergy.requiredDomain)) {
+              errors.push({ path: `${synergyPath}.requiredDomain`, message: '必须是对象' })
+            } else {
+              if (typeof synergy.requiredDomain.domain !== 'string') errors.push({ path: `${synergyPath}.requiredDomain.domain`, message: '必须是字符串' })
+              if (!isValidNumber(synergy.requiredDomain.min)) errors.push({ path: `${synergyPath}.requiredDomain.min`, message: '必须是有效数字' })
+            }
+          }
+        }
+      }
+      if (background.globalEffects !== undefined) {
+        if (!isPlainObject(background.globalEffects)) {
+          errors.push({ path: `${path}.globalEffects`, message: '必须是对象' })
+        } else {
+          for (const field of ['startingFans', 'retentionModifier', 'readerMoodModifier', 'initialControversy'] as const) {
+            if (background.globalEffects[field] !== undefined && !isValidNumber(background.globalEffects[field])) {
+              errors.push({ path: `${path}.globalEffects.${field}`, message: '必须是有效数字' })
+            }
+          }
+        }
+      }
+    }
   }
 }
 
-/** 校验 writerCareerProfile
- *
- *  深度：检查总完本/太监数、genreMastery 对象、unlockedStyleTraits 数组、platformCareer 对象。
- *  不深挖：genreMastery 各题材内部、platformCareer 各平台内部字段。
- */
+/** 校验作家生涯档案的题材掌握度与平台累计数据。 */
 function validateWriterCareerProfile(
   value: unknown,
   errors: ValidationError[],
@@ -247,35 +944,43 @@ function validateWriterCareerProfile(
     errors.push({ path: basePath, message: '作家生涯档案必须是对象' })
     return
   }
-  if (!isValidNumber(value.totalCompletedBooks)) {
-    errors.push({
-      path: `${basePath}.totalCompletedBooks`,
-      message: '必须是有效数字',
-    })
+  for (const field of ['totalCompletedBooks', 'totalAbandonedBooks'] as const) {
+    if (!isValidNumber(value[field])) errors.push({ path: `${basePath}.${field}`, message: '必须是有效数字' })
   }
-  if (!isValidNumber(value.totalAbandonedBooks)) {
-    errors.push({
-      path: `${basePath}.totalAbandonedBooks`,
-      message: '必须是有效数字',
-    })
-  }
+  validateStringArray(value.unlockedStyleTraits, errors, `${basePath}.unlockedStyleTraits`)
+
   if (!isPlainObject(value.genreMastery)) {
-    errors.push({
-      path: `${basePath}.genreMastery`,
-      message: '必须是对象',
-    })
+    errors.push({ path: `${basePath}.genreMastery`, message: '必须是对象' })
+  } else {
+    for (const genre of Object.keys(MAIN_GENRES) as MainGenre[]) {
+      const mastery = value.genreMastery[genre]
+      const path = `${basePath}.genreMastery.${genre}`
+      if (!isPlainObject(mastery)) {
+        errors.push({ path, message: '题材掌握度必须是对象' })
+        continue
+      }
+      if (mastery.genre !== genre) errors.push({ path: `${path}.genre`, message: '题材标识必须与映射键一致' })
+      for (const field of ['completedCount', 'totalWordCount', 'proficiency'] as const) {
+        if (!isValidNumber(mastery[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
+      }
+    }
   }
-  if (!Array.isArray(value.unlockedStyleTraits)) {
-    errors.push({
-      path: `${basePath}.unlockedStyleTraits`,
-      message: '必须是数组',
-    })
-  }
+
   if (!isPlainObject(value.platformCareer)) {
-    errors.push({
-      path: `${basePath}.platformCareer`,
-      message: '必须是对象',
-    })
+    errors.push({ path: `${basePath}.platformCareer`, message: '必须是对象' })
+  } else {
+    for (const platformId of Object.keys(NOVEL_PLATFORM_IDS) as NovelPlatformId[]) {
+      const career = value.platformCareer[platformId]
+      const path = `${basePath}.platformCareer.${platformId}`
+      if (!isPlainObject(career)) {
+        errors.push({ path, message: '平台生涯数据必须是对象' })
+        continue
+      }
+      for (const field of ['totalRevenue', 'totalFans'] as const) {
+        if (!isValidNumber(career[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
+      }
+      if (typeof career.currentRankId !== 'string') errors.push({ path: `${path}.currentRankId`, message: '必须是字符串' })
+    }
   }
 }
 
@@ -393,7 +1098,7 @@ function validateYearStartSnapshot(
  *
  *  不校验每个字段的业务范围，只确保结构完整和类型正确。
  *  顶层必需字段全部检查存在性和基本类型；
- *  嵌套对象/数组按深度分层校验（见各子函数注释）。
+ *  嵌套对象/数组按深度分层校验；关键存档结构按真实类型深入检查字段。
  *  注意：可选 / 可空字段不会误判为错误。
  */
 function validateGameState(
@@ -492,12 +1197,12 @@ function validateGameState(
     }
   }
 
-  // ---- 数组字段（结构级校验，不深挖元素） ----
+  // ---- 数组字段：三个背包/遗产数组深入校验，其余 ID 列表检查数组结构 ----
+  validateInventory(value.inventory, errors, `${basePath}.inventory`)
+  validateInspirations(value.inspirations, errors, `${basePath}.inspirations`)
+  validateUnlockedMemes(value.unlockedMemes, errors, `${basePath}.unlockedMemes`)
+
   const arrayFields = [
-    'inventory',
-    'activeTraits',
-    'inspirations',
-    'unlockedMemes',
     'ownedEquipmentIds',
     'activeInsuranceIds',
     'unlockedAuthorTitleIds',
@@ -505,21 +1210,16 @@ function validateGameState(
   ] as const
   for (const f of arrayFields) {
     if (!Array.isArray(value[f])) {
-      errors.push({
-        path: `${basePath}.${String(f)}`,
-        message: '必须是数组',
-      })
+      errors.push({ path: `${basePath}.${String(f)}`, message: '必须是数组' })
     }
   }
 
-  // ---- 对象字段（结构级校验，不深挖内容） ----
-  if (!isPlainObject(value.pathScores)) {
-    errors.push({ path: `${basePath}.pathScores`, message: '必须是对象' })
-  }
+  // ---- 关键嵌套结构 ----
+  validateActiveTraits(value.activeTraits, errors, `${basePath}.activeTraits`)
+  validatePathScores(value.pathScores, errors, `${basePath}.pathScores`)
 
-  if (!isPlainObject(value.marketTrend)) {
-    errors.push({ path: `${basePath}.marketTrend`, message: '必须是对象' })
-  }
+  // ---- 市场趋势（检查必需字段及其内部结构） ----
+  validateMarketTrend(value.marketTrend, errors, `${basePath}.marketTrend`)
 
   // ---- 作品列表（深度校验每个项目的标识与三维质量） ----
   validateCareerProjects(
@@ -710,8 +1410,8 @@ function validateEventChainState(
  *  深度：检查事件恢复和展示所需的关键字段。
  *  - id/type/title/tone/text：事件标识与渲染必需字段
  *  - effects：效果摘要数组（逐项检查字符串类型，用于展示）
- *  - options：可选，若存在则校验每个选项的 text 和基本结构
- *  不深挖：options 内部 effects/getCard 等业务字段的正确性。
+ *  - options：可选，若存在则校验选项文本、属性效果及可选展示/地点字段
+ *  不校验属性变化范围，也不检查 getCard 是否指向真实卡牌。
  */
 function validatePendingEvent(
   value: unknown,
@@ -765,7 +1465,7 @@ function validatePendingEvent(
       }
     }
   }
-  // 若有 options，检查每个选项的基本结构
+  // 若有 options，检查每个选项的结构和可选字段类型
   if (value.options !== undefined) {
     if (!Array.isArray(value.options)) {
       errors.push({ path: `${basePath}.options`, message: 'options 必须是数组' })
@@ -779,6 +1479,50 @@ function validatePendingEvent(
         }
         if (typeof opt.text !== 'string') {
           errors.push({ path: `${optPath}.text`, message: '选项文本必须是字符串' })
+        }
+
+        if (opt.effects !== undefined) {
+          if (!isPlainObject(opt.effects)) {
+            errors.push({ path: `${optPath}.effects`, message: '必须是对象' })
+          } else {
+            const effectFields = [
+              'savings',
+              'health',
+              'energy',
+              'stress',
+              'familyApproval',
+              'influence',
+              'fans',
+            ] as const
+            for (const field of effectFields) {
+              if (
+                opt.effects[field] !== undefined &&
+                !isValidNumber(opt.effects[field])
+              ) {
+                errors.push({
+                  path: `${optPath}.effects.${field}`,
+                  message: '必须是有效数字',
+                })
+              }
+            }
+          }
+        }
+
+        if (opt.getCard !== undefined && typeof opt.getCard !== 'string') {
+          errors.push({ path: `${optPath}.getCard`, message: '必须是字符串' })
+        }
+        if (opt.outcomeLog !== undefined && typeof opt.outcomeLog !== 'string') {
+          errors.push({ path: `${optPath}.outcomeLog`, message: '必须是字符串' })
+        }
+        if (
+          opt.setLocation !== undefined &&
+          opt.setLocation !== 'city' &&
+          opt.setLocation !== 'hometown'
+        ) {
+          errors.push({
+            path: `${optPath}.setLocation`,
+            message: '必须是 city 或 hometown',
+          })
         }
       }
     }

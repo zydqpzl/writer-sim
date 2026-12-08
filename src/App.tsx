@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import CreationModal from './components/CreationModal'
 import DayActionPanel from './components/DayActionPanel'
 import WriterWorkModal from './components/WriterWorkModal'
@@ -12,6 +12,7 @@ import PlatformEcosystemPanel from './components/PlatformEcosystemPanel'
 import AchievementModal from './components/AchievementModal'
 import AuthorArchivePanel from './components/AuthorArchivePanel'
 import TopBar from './components/TopBar'
+import WorldSelectModal from './components/WorldSelectModal'
 import AssetStoreModal from './components/AssetStoreModal'
 import YearSummaryModal from './components/YearSummaryModal'
 import CareerSelectModal from './components/CareerSelectModal'
@@ -29,6 +30,42 @@ import {
 } from './data/gameData'
 import { PLATFORM_LIST } from './data/platforms'
 import { useGame } from './hooks/useGame'
+import type { BootBlockReason, BootWarning } from './save/worldBoot'
+import { getWorldMeta, listWorlds, setCurrentWorld } from './save/worldLifecycle'
+import type { WorldMeta } from './save/worldTypes'
+
+const BOOT_WARNING_LABEL: Record<BootWarning, string> = {
+  registry_temp_not_promoted: '世界索引来自临时 key（尚未提升）',
+  save_temp_not_promoted: '人生存档来自临时 key（尚未提升）',
+  legacy_temp_not_promoted: '遗产来自临时 key（尚未提升）',
+}
+
+const BOOT_BLOCK_REASON_LABEL: Record<BootBlockReason, string> = {
+  save_empty: '人生存档为空',
+  save_corrupted: '人生存档损坏',
+  save_incompatible: '人生存档版本不兼容',
+  save_read_error: '人生存档读取失败',
+  legacy_empty: '遗产为空',
+  legacy_corrupted: '遗产损坏',
+  legacy_incompatible: '遗产版本不兼容',
+  legacy_read_error: '遗产读取失败',
+  legacy_temp_not_promoted: '遗产仅存在于临时 key（未提升，已阻断新生命）',
+  registry_not_primary: '世界索引来自临时 key（未提升，已阻断恢复）',
+  save_not_primary: '人生存档来自临时 key（未提升，已阻断恢复）',
+  legacy_not_primary: '遗产来自临时 key（未提升，已阻断恢复）',
+  save_already_settled: '本局已完成结算，不能作为进行中的游戏恢复',
+  ending_missing: '存档中的结局无法解析',
+  event_chain_invalid: '存档中的事件链进度不合法',
+}
+
+const REGISTRY_STATUS_LABEL: Record<
+  'corrupted' | 'incompatible' | 'read_error',
+  string
+> = {
+  corrupted: '索引数据损坏',
+  incompatible: '索引版本不兼容',
+  read_error: '索引读取失败',
+}
 
 export default function App() {
   const {
@@ -73,7 +110,14 @@ export default function App() {
     applyMemeHomageToActiveProject,
     authorProfile,
     bootStatus,
+    worldBoot,
     dismissSaveError,
+    runtimeWorldId,
+    createWorld,
+    worldCreationRunning,
+    refreshWorldBoot,
+    saveStatus,
+    retrySave,
   } = useGame()
 
   const activeProject = state.careerProjects.find(
@@ -104,6 +148,157 @@ export default function App() {
   const [restartError, setRestartError] = useState<string | null>(null)
   // 存档异常弹窗操作失败错误
   const [dismissError, setDismissError] = useState<string | null>(null)
+
+  // ====== W1-D4 世界管理 ======
+  const [worldSelectOpen, setWorldSelectOpen] = useState(false)
+  const [worldList, setWorldList] = useState<WorldMeta[]>([])
+  const [worldListError, setWorldListError] = useState<string | null>(null)
+  const [worldActionError, setWorldActionError] = useState<string | null>(null)
+  const [worldSwitching, setWorldSwitching] = useState(false)
+  const switchInFlightRef = useRef(false)
+  const [worldName, setWorldName] = useState('')
+  const [worldCreating, setWorldCreating] = useState(false)
+  const [createWorldError, setCreateWorldError] = useState<string | null>(null)
+  const [noWorldList, setNoWorldList] = useState<
+    { items: WorldMeta[] } | { error: string } | null
+  >(null)
+
+  // no_world 时只读加载列表：区分“确实没有世界”“有世界但未选中”和“索引读取失败”。
+  // 索引为空时 listWorlds 会返回“索引不存在”，必须按启动原因判定为空列表，
+  // 否则会把首次创建误判成索引错误。
+  useEffect(() => {
+    if (bootStatus !== 'no_world') {
+      setNoWorldList(null)
+      return
+    }
+    if (worldBoot?.status === 'no_world' && worldBoot.reason === 'index_empty') {
+      setNoWorldList({ items: [] })
+      return
+    }
+    setNoWorldList(listWorlds())
+  }, [bootStatus, worldBoot])
+
+  const openWorldSelect = () => {
+    if (switchInFlightRef.current) return
+    const result = listWorlds()
+    if ('error' in result) {
+      setWorldList([])
+      setWorldListError(result.error)
+    } else {
+      setWorldList(result.items)
+      setWorldListError(null)
+    }
+    setWorldActionError(null)
+    setWorldSelectOpen(true)
+  }
+
+  /** 切换前保存保护：仅 idle / success 直接放行；error / paused 必须重试成功；
+   *  其他无法确认的状态一律阻止，避免丢弃待保存数据。 */
+  const flushPendingSave = (): string | null => {
+    if (saveStatus === 'idle' || saveStatus === 'success') return null
+    if (saveStatus === 'error' || saveStatus === 'paused') {
+      const result = retrySave()
+      if (result.status === 'success') return null
+      return result.error ?? '存档重试失败'
+    }
+    return '无法确认当前存档状态，已阻止切换'
+  }
+
+  const handleSelectWorld = (targetWorldId: string) => {
+    if (switchInFlightRef.current) return
+    switchInFlightRef.current = true
+    setWorldSwitching(true)
+    setWorldActionError(null)
+    try {
+      const metaResult = getWorldMeta(targetWorldId)
+      if ('error' in metaResult) {
+        setWorldActionError(metaResult.error)
+        return
+      }
+      if (metaResult.meta.deletedAt !== null) {
+        setWorldActionError('目标世界已删除，不能切换。')
+        return
+      }
+      if (targetWorldId === runtimeWorldId) {
+        setWorldSelectOpen(false)
+        return
+      }
+
+      const saveError = flushPendingSave()
+      if (saveError) {
+        setWorldActionError(`当前世界存档尚未保存成功，已取消切换：${saveError}`)
+        return
+      }
+
+      const setResult = setCurrentWorld(targetWorldId)
+      if ('error' in setResult) {
+        setWorldActionError(setResult.error)
+        return
+      }
+
+      // 只有索引更新成功后才重新执行启动解析
+      setWorldSelectOpen(false)
+      refreshWorldBoot()
+    } catch (e) {
+      setWorldActionError(e instanceof Error ? e.message : String(e))
+    } finally {
+      switchInFlightRef.current = false
+      setWorldSwitching(false)
+    }
+  }
+
+  const handleCreateWorld = async () => {
+    if (worldCreating || worldCreationRunning) return
+    setWorldCreating(true)
+    setCreateWorldError(null)
+    try {
+      const result = await createWorld({
+        worldName: worldName.trim() || undefined,
+      })
+      if (result.status === 'blocked') {
+        setCreateWorldError(result.error)
+      }
+      // created：createWorld 内部已调用 refreshWorldBoot，不得重复刷新
+    } catch (e) {
+      setCreateWorldError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setWorldCreating(false)
+    }
+  }
+
+  // 运行中世界 / 启动状态发生变化时，清理上一世界的界面状态；
+  // 切换到无存档世界时重新进入职业选择，并使用目标世界自己的遗产。
+  const worldUiKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    const key = `${runtimeWorldId ?? 'null'}|${bootStatus}`
+    if (worldUiKeyRef.current === null) {
+      worldUiKeyRef.current = key
+      return
+    }
+    if (worldUiKeyRef.current === key) return
+    worldUiKeyRef.current = key
+
+    setCreationOpen(false)
+    setWriterWorkOpen(false)
+    setDebugOpen(false)
+    setAchievementOpen(false)
+    setAssetStoreOpen(false)
+    setSettleError(null)
+    setDismissError(null)
+    setWorldActionError(null)
+
+    if (bootStatus === 'new_game' && runtimeWorldId) {
+      // 清除上一世界遗留的职业记忆，确保目标世界重新进入职业选择
+      localStorage.removeItem('fs-current-profession')
+      setPendingProfession(null)
+      setCareerSetupOpen(true)
+      setSetupOpen(
+        legacyProfile.keptCardIds.length > 0 &&
+          legacyProfile.totalLegacyPoints > 0,
+      )
+      setRestartError(null)
+    }
+  }, [runtimeWorldId, bootStatus, legacyProfile])
 
   // 低频投资/消费动作：住房、装备、培训、保险、公关、身心健康、退休
   const isAssetAction = (a: ActionDef): boolean => {
@@ -147,6 +342,299 @@ export default function App() {
 
   const emergencyAction = getEmergencyAction(state.location)
 
+  // ====== D1 启动状态页：只渲染启动页面，不挂载正常游戏 UI ======
+  if (bootStatus !== 'new_game' && bootStatus !== 'restored') {
+    const wb = worldBoot
+    const errorDetail =
+      wb?.status === 'migration_failed' ||
+      wb?.status === 'registry_error' ||
+      wb?.status === 'world_blocked'
+        ? wb.error
+        : null
+    const registryStatusLabel =
+      wb?.status === 'registry_error'
+        ? REGISTRY_STATUS_LABEL[wb.registryStatus]
+        : null
+    const migrationCode =
+      wb?.status === 'migration_failed' && wb.code ? wb.code : null
+    const noWorldReason =
+      wb?.status === 'no_world'
+        ? wb.reason === 'index_empty'
+          ? '世界索引为空。'
+          : '世界索引中没有当前选中的世界。'
+        : null
+    const noWorldLoading = bootStatus === 'no_world' && noWorldList === null
+    const noWorldError =
+      noWorldList !== null && 'error' in noWorldList ? noWorldList.error : null
+    const noWorldItems =
+      noWorldList !== null && 'items' in noWorldList ? noWorldList.items : []
+    const blockReasons =
+      wb?.status === 'world_blocked'
+        ? wb.reasons.map((r) => BOOT_BLOCK_REASON_LABEL[r])
+        : []
+    const probeDetails: { label: string; text: string }[] = []
+    if (wb?.status === 'world_blocked') {
+      for (const [label, probe] of [
+        ['人生存档', wb.save],
+        ['遗产', wb.legacy],
+      ] as const) {
+        if (
+          probe.status === 'corrupted' ||
+          probe.status === 'incompatible' ||
+          probe.status === 'read_error'
+        ) {
+          probeDetails.push({ label, text: probe.error })
+        }
+      }
+    }
+    const transitionWarnings =
+      wb?.status === 'world_transition'
+        ? wb.warnings.map((w) => BOOT_WARNING_LABEL[w])
+        : []
+
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-gradient-to-b from-slate-100 to-slate-200/70 p-4">
+        <div className="card w-full max-w-lg p-6 shadow-xl">
+          <div className="mb-4 flex items-center gap-3">
+            <span className="text-3xl">
+              {bootStatus === 'already_settled'
+                ? '📜'
+                : bootStatus === 'world_transition'
+                  ? '🔒'
+                  : '⚠️'}
+            </span>
+            <h2 className="text-lg font-semibold text-slate-800">
+              {bootStatus === 'corrupted' && '存档数据损坏'}
+              {bootStatus === 'incompatible' && '存档版本不兼容'}
+              {bootStatus === 'read_error' && '无法读取存档'}
+              {bootStatus === 'already_settled' && '本局已完成结算'}
+              {bootStatus === 'migration_error' && '旧数据迁移未完成'}
+              {bootStatus === 'world_registry_error' && '世界索引异常'}
+              {bootStatus === 'no_world' && '暂无可用世界'}
+              {bootStatus === 'world_data_error' && '世界数据不可进入'}
+              {bootStatus === 'world_transition' && '只读过渡状态'}
+            </h2>
+          </div>
+          <p className="mb-3 text-sm text-slate-600">
+            {bootStatus === 'corrupted' &&
+              '存档文件已损坏，无法恢复游戏进度。原始数据已保留，请勿擅自清除浏览器存储。'}
+            {bootStatus === 'incompatible' &&
+              '当前游戏版本与存档版本不兼容，无法继续之前的游戏。你可以开始新的一局。'}
+            {bootStatus === 'read_error' &&
+              '浏览器存储读取失败，可能是隐私模式或存储权限问题。请检查浏览器设置后重试。'}
+            {bootStatus === 'already_settled' &&
+              '本局游戏已完成遗产结算并封档，不能作为进行中的游戏继续。请开启新的冒险。'}
+            {bootStatus === 'migration_error' &&
+              '旧存档迁移失败，启动已中止。旧 key 与目标数据均已保留，请勿清除浏览器存储。'}
+            {bootStatus === 'world_registry_error' &&
+              '世界索引损坏或不可用，启动已中止。索引原始数据已保留，不会自动修复或改选其他世界。'}
+            {bootStatus === 'no_world' &&
+              '当前没有可直接进入的世界。你可以创建一个新世界，或选择一个已有世界继续。'}
+            {bootStatus === 'world_data_error' &&
+              '当前世界的人生存档或遗产不可用，已中止进入。损坏数据不会被删除、覆盖或默认化。'}
+            {bootStatus === 'world_transition' &&
+              '已读取当前世界的存档与遗产，但完整人生生命周期尚未接入；D3 完成前不开放正常游戏。'}
+          </p>
+
+          {/* 迁移失败：展示启动编排保留的具体错误 */}
+          {bootStatus === 'migration_error' && (
+            <div className="mb-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+              <div className="font-medium">具体错误</div>
+              <p className="mt-1 break-all">
+                {errorDetail ?? '未提供可读的错误信息'}
+              </p>
+              {migrationCode && (
+                <p className="mt-1 text-rose-500">错误码：{migrationCode}</p>
+              )}
+            </div>
+          )}
+
+          {/* 世界索引异常：展示索引状态与具体错误 */}
+          {bootStatus === 'world_registry_error' && (
+            <div className="mb-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+              <div className="font-medium">
+                具体错误
+                {registryStatusLabel ? `（${registryStatusLabel}）` : ''}
+              </div>
+              <p className="mt-1 break-all">
+                {errorDetail ?? '未提供可读的错误信息'}
+              </p>
+            </div>
+          )}
+
+          {/* 世界数据异常：展示不可进入原因与各数据的具体错误 */}
+          {bootStatus === 'world_data_error' && (
+            <div className="mb-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+              {blockReasons.length > 0 && (
+                <>
+                  <div className="font-medium">不可进入的原因</div>
+                  <ul className="mt-1 list-inside list-disc space-y-0.5">
+                    {blockReasons.map((reason) => (
+                      <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {probeDetails.map((detail) => (
+                <p key={detail.label} className="mt-1 break-all text-rose-500">
+                  {detail.label}：{detail.text}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {/* 只读过渡：展示世界标识与待恢复提示 */}
+          {bootStatus === 'world_transition' &&
+            wb?.status === 'world_transition' && (
+              <div className="mb-3 rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                <p>世界：{wb.worldId}</p>
+                {transitionWarnings.length > 0 && (
+                  <>
+                    <p className="mt-1">待恢复提示：</p>
+                    <ul className="mt-0.5 list-inside list-disc space-y-0.5">
+                      {transitionWarnings.map((warning) => (
+                        <li key={warning}>{warning}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                <p className="mt-1">
+                  数据已读取但尚未开放进入，等待后续阶段完成生命周期接入。
+                </p>
+              </div>
+            )}
+
+          {/* 无世界：区分空列表（创建）、非空无当前（选择）与索引读取失败 */}
+          {bootStatus === 'no_world' && (
+            <div className="mb-3">
+              {noWorldReason && (
+                <p className="mb-3 rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                  {noWorldReason}
+                </p>
+              )}
+
+              {noWorldLoading && (
+                <p className="rounded-md bg-slate-50 px-3 py-6 text-center text-sm text-slate-500">
+                  正在读取世界列表…
+                </p>
+              )}
+
+              {noWorldError && (
+                <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+                  世界索引读取失败：{noWorldError}。原始索引已保留，请勿清除浏览器存储。
+                </div>
+              )}
+
+              {!noWorldLoading && !noWorldError && noWorldItems.length === 0 && (
+                <div className="space-y-3">
+                  <label className="block text-sm font-medium text-slate-700" htmlFor="world-name">
+                    世界名称
+                  </label>
+                  <input
+                    id="world-name"
+                    type="text"
+                    value={worldName}
+                    maxLength={30}
+                    placeholder="例如：第一世界"
+                    disabled={worldCreating || worldCreationRunning}
+                    onChange={(e) => setWorldName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 outline-none focus:border-brand-400 disabled:bg-slate-50"
+                  />
+                  {createWorldError && (
+                    <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+                      创建失败：{createWorldError}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleCreateWorld()
+                    }}
+                    disabled={worldCreating || worldCreationRunning}
+                    className="w-full rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {worldCreating || worldCreationRunning ? '正在创建世界…' : '创建世界'}
+                  </button>
+                </div>
+              )}
+
+              {!noWorldLoading && !noWorldError && noWorldItems.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-500">
+                    请选择一个世界进入；切换后会恢复该世界自己的存档与遗产。
+                  </p>
+                  {noWorldItems.map((world) => (
+                    <button
+                      key={world.worldId}
+                      type="button"
+                      disabled={worldSwitching}
+                      onClick={() => handleSelectWorld(world.worldId)}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-left hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium text-slate-800">
+                          {world.name}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[11px] text-slate-400">
+                          {world.worldId}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs text-slate-400">
+                        {worldSwitching ? '切换中…' : '进入 →'}
+                      </span>
+                    </button>
+                  ))}
+                  {worldActionError && (
+                    <div className="rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+                      {worldActionError}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {dismissError && (
+            <div className="mb-4 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+              删除存档失败：{dismissError}。原始存档仍保留，可重试。
+            </div>
+          )}
+          {(bootStatus === 'corrupted' ||
+            bootStatus === 'incompatible' ||
+            bootStatus === 'read_error' ||
+            bootStatus === 'already_settled') && (
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const result = dismissSaveError()
+                  if (result.status === 'ok') {
+                    setDismissError(null)
+                    setCareerSetupOpen(true)
+                  } else {
+                    setDismissError(result.error)
+                  }
+                }}
+                className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600"
+              >
+                开始新游戏
+              </button>
+            </div>
+          )}
+          {bootStatus !== 'corrupted' &&
+            bootStatus !== 'incompatible' &&
+            bootStatus !== 'read_error' &&
+            bootStatus !== 'already_settled' &&
+            bootStatus !== 'no_world' && (
+              <p className="text-xs text-slate-500">
+                W1-D1 过渡阶段：仅展示启动状态，不提供写入、删除或新局操作。
+              </p>
+            )}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-gradient-to-b from-slate-100 to-slate-200/70">
       <TopBar
@@ -161,6 +649,7 @@ export default function App() {
         onEmergency={doEmergencyPartTime}
         onOpenAssetStore={() => setAssetStoreOpen(true)}
         onOpenAchievements={() => setAchievementOpen(true)}
+        onSwitchWorld={openWorldSelect}
         onToggleDebug={() => setDebugOpen((v) => !v)}
         debugOpen={debugOpen}
       />
@@ -659,57 +1148,6 @@ export default function App() {
         onChoose={chooseAction}
       />
 
-      {/* 存档异常提示弹窗 */}
-      {bootStatus !== 'new_game' && bootStatus !== 'restored' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="card max-w-md w-full p-6 shadow-xl">
-            <div className="mb-4 flex items-center gap-3">
-              <span className="text-3xl">
-                {bootStatus === 'already_settled' ? '📜' : '⚠️'}
-              </span>
-              <h2 className="text-lg font-semibold text-slate-800">
-                {bootStatus === 'corrupted' && '存档数据损坏'}
-                {bootStatus === 'incompatible' && '存档版本不兼容'}
-                {bootStatus === 'read_error' && '无法读取存档'}
-                {bootStatus === 'already_settled' && '本局已完成结算'}
-              </h2>
-            </div>
-            <p className="mb-3 text-sm text-slate-600">
-              {bootStatus === 'corrupted' &&
-                '存档文件已损坏，无法恢复游戏进度。原始数据已保留，请勿擅自清除浏览器存储。'}
-              {bootStatus === 'incompatible' &&
-                '当前游戏版本与存档版本不兼容，无法继续之前的游戏。你可以开始新的一局。'}
-              {bootStatus === 'read_error' &&
-                '浏览器存储读取失败，可能是隐私模式或存储权限问题。请检查浏览器设置后重试。'}
-              {bootStatus === 'already_settled' &&
-                '本局游戏已完成遗产结算并封档，不能作为进行中的游戏继续。请开启新的冒险。'}
-            </p>
-            {dismissError && (
-              <div className="mb-4 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
-                删除存档失败：{dismissError}。原始存档仍保留，可重试。
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const result = dismissSaveError()
-                  if (result.status === 'ok') {
-                    setDismissError(null)
-                    setCareerSetupOpen(true)
-                  } else {
-                    setDismissError(result.error)
-                  }
-                }}
-                className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600"
-              >
-                开始新游戏
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* 开局职业选择 */}
       {careerSetupOpen && bootStatus === 'new_game' && (
         <CareerSelectModal
@@ -755,6 +1193,18 @@ export default function App() {
           }}
         />
       )}
+
+      <WorldSelectModal
+        open={worldSelectOpen}
+        worlds={worldList}
+        currentWorldId={runtimeWorldId}
+        busy={worldSwitching}
+        error={worldListError ?? worldActionError}
+        onSelect={handleSelectWorld}
+        onClose={() => {
+          if (!worldSwitching) setWorldSelectOpen(false)
+        }}
+      />
     </div>
   )
 }

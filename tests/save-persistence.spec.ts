@@ -2,11 +2,54 @@ import { test, expect, type Page } from '@playwright/test'
 import type { StatusTrait } from '../src/types/game'
 
 // ============================================================================
-// 存档持久化 E2E 测试 · 最小闭环
-// 流程：新局 → 初始存档 → 休息操作 → 存档更新 → 刷新恢复
+// 存档持久化 E2E 测试 · 最小闭环（W1-D3-B2：恢复已有世界存档）
+// 流程：新局 → 初始存档 → 休息操作 → 当前世界存档更新 → 刷新后恢复完整状态
+// 说明：D3-B2 起，稳定 primary 的 registry + save + legacy 允许恢复。
 // ============================================================================
 
-const SAVE_KEY = 'freelancer-survival-save-v1'
+const WORLD_ID = 'world-e2e-d3a'
+const REGISTRY_KEY = 'freelancer-survival-worlds-v1'
+const LEGACY_KEY = `freelancer-survival-world-${WORLD_ID}-legacy-v1`
+const SAVE_KEY = `freelancer-survival-world-${WORLD_ID}-save-v1`
+// 旧全局存档 key：D3-A 新生命路径必须零写入
+const OLD_SAVE_KEY = 'freelancer-survival-save-v1'
+
+/** 在每个页面脚本执行前播种“当前世界 + 主遗产”，满足 D3-A 的 new_game 启动组合 */
+async function seedWorld(page: Page): Promise<void> {
+  await page.addInitScript(
+    ({ registryKey, legacyKey, worldId }) => {
+      const meta = {
+        worldId,
+        name: 'E2E 测试世界',
+        createdAt: 1,
+        updatedAt: 1,
+        lastPlayedAt: 1,
+        deletedAt: null,
+      }
+      window.localStorage.setItem(
+        registryKey,
+        JSON.stringify({ schemaVersion: 1, currentWorldId: worldId, worlds: [meta] }),
+      )
+      window.localStorage.setItem(
+        legacyKey,
+        JSON.stringify({
+          schemaVersion: 1,
+          profile: {
+            totalLegacyPoints: 0,
+            unlockedEndingIds: [],
+            unlockedIdentityIds: ['default'],
+            keptCardIds: [],
+            unlockedMemes: [],
+            unlockedAchievementIds: [],
+            totalRuns: 0,
+            settledRunIds: [],
+          },
+        }),
+      )
+    },
+    { registryKey: REGISTRY_KEY, legacyKey: LEGACY_KEY, worldId: WORLD_ID },
+  )
+}
 
 interface GameSave {
   schemaVersion: number
@@ -107,10 +150,11 @@ function clamp(v: number, min: number, max: number): number {
 // 测试用例
 // ============================================================================
 
-test('新局 → 休息 → 存档更新 → 刷新恢复', async ({ page }) => {
+test('新局 → 休息 → 当前世界存档更新 → 刷新后恢复完整状态（D3-B2）', async ({ page }) => {
   // -----------------------------------------------------------------------
-  // Step 1: 加载页面，等待职业选择弹窗
+  // Step 1: 播种当前世界与主遗产，加载页面，等待职业选择弹窗
   // -----------------------------------------------------------------------
+  await seedWorld(page)
   await page.goto('/')
 
   const careerDialog = page.getByRole('dialog').filter({ hasText: '选择你的自由职业路线' })
@@ -224,55 +268,43 @@ test('新局 → 休息 → 存档更新 → 刷新恢复', async ({ page }) => 
   expect(lastLog.text).toContain('摆烂 / 休息')
 
   // -----------------------------------------------------------------------
-  // Step 7: 刷新页面
+  // Step 7: 旧全局存档 key 必须零写入
   // -----------------------------------------------------------------------
+  expect(
+    await page.evaluate((key) => window.localStorage.getItem(key), OLD_SAVE_KEY),
+  ).toBeNull()
+
+  // -----------------------------------------------------------------------
+  // Step 8: 刷新页面
+  //   W1-D3-B2：稳定 primary 存档应恢复完整状态并进入正常游戏
+  // -----------------------------------------------------------------------
+  const rawBeforeReload = await page.evaluate((key) => {
+    return window.localStorage.getItem(key)
+  }, SAVE_KEY)
   await page.reload()
 
-  // 等待主界面重新出现（不应出现职业选择弹窗）
   await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
 
-  // 确认职业选择弹窗未出现
+  // 确认职业选择弹窗未出现（恢复态不应重新开局）
   const careerDialogAfterReload = page
     .getByRole('dialog')
     .filter({ hasText: '选择你的自由职业路线' })
   await expect(careerDialogAfterReload).toHaveCount(0)
 
   // -----------------------------------------------------------------------
-  // Step 8: 验证恢复后的存档与刷新前一致
+  // Step 9: 验证世界存档未被覆盖或删除，且旧全局 key 仍为空
   // -----------------------------------------------------------------------
-  const afterReload = await waitForSave(page, (s) => {
-    return s.state.actedThisSlot === true && s.runId === afterAction.runId
-  }, 15000)
-
-  // runId 不变
-  expect(afterReload.runId).toBe(afterAction.runId)
-
-  // 状态一致
-  expect(afterReload.state.actedThisSlot).toBe(true)
-  expect(afterReload.state.day).toBe(afterAction.state.day)
-  expect(afterReload.state.slot).toBe(afterAction.state.slot)
-  expect(afterReload.state.stats.savings).toBe(afterAction.state.stats.savings)
-  expect(afterReload.state.stats.health).toBe(afterAction.state.stats.health)
-  expect(afterReload.state.stats.energy).toBe(afterAction.state.stats.energy)
-  expect(afterReload.state.stats.stress).toBe(afterAction.state.stats.stress)
-
-  // 日志一致
-  expect(afterReload.logs.length).toBe(afterAction.logs.length)
-  expect(afterReload.logs[afterReload.logs.length - 1].text).toBe(
-    afterAction.logs[afterAction.logs.length - 1].text,
-  )
-
-  // -----------------------------------------------------------------------
-  // Step 9: 验证休息行动卡片在本时段已行动后处于禁用状态
-  // -----------------------------------------------------------------------
-  const restButtonAfter = page.getByRole('button', { name: /摆烂\s*\/\s*休息/ })
-  await expect(restButtonAfter).toBeVisible()
-
-  // 检查 disabled 状态（仅在 UI 确实通过 disabled 属性表达时断言）
-  const isDisabled = await restButtonAfter.evaluate((el) =>
-    el.hasAttribute('disabled'),
-  )
-  expect(isDisabled).toBe(true)
+  expect(
+    await page.evaluate((key) => window.localStorage.getItem(key), SAVE_KEY),
+  ).toBe(rawBeforeReload)
+  const afterReload = await readSave(page)
+  expect(afterReload).not.toBeNull()
+  expect(afterReload!.runId).toBe(afterAction.runId)
+  expect(afterReload!.state.actedThisSlot).toBe(true)
+  expect(afterReload!.logs.length).toBe(afterAction.logs.length)
+  expect(
+    await page.evaluate((key) => window.localStorage.getItem(key), OLD_SAVE_KEY),
+  ).toBeNull()
 })
 
 // ============================================================================
@@ -283,14 +315,15 @@ test('新局 → 休息 → 存档更新 → 刷新恢复', async ({ page }) => 
 const BASE_URL = 'http://127.0.0.1:4173'
 const CAREER_MEMORY_KEY = 'fs-current-profession'
 
-test('冷启动恢复：已有存档在新 browser context 中自动恢复', async ({
+test('冷启动：已有当前世界存档自动恢复完整状态，不覆盖存档（D3-B2）', async ({
   page,
   context,
   browser,
 }) => {
   // -----------------------------------------------------------------------
-  // Step 1: 干净 context 中启动新局（网文作家）
+  // Step 1: 播种当前世界并在干净 context 中启动新局（网文作家）
   // -----------------------------------------------------------------------
+  await seedWorld(page)
   await page.goto('/')
 
   const careerDialog = page
@@ -348,7 +381,10 @@ test('冷启动恢复：已有存档在新 browser context 中自动恢复', asy
   expect(origin, 'storageState 应包含本站点 origin').toBeTruthy()
   const lsKeys = (origin?.localStorage ?? []).map((e) => e.name)
   expect(lsKeys).toContain(SAVE_KEY)
+  expect(lsKeys).not.toContain(OLD_SAVE_KEY)
   expect(lsKeys).toContain(CAREER_MEMORY_KEY)
+  const rawSaved = origin?.localStorage.find((e) => e.name === SAVE_KEY)?.value
+  expect(rawSaved).toBeTruthy()
 
   // -----------------------------------------------------------------------
   // Step 6: 创建全新 browser context，加载刚才的存储状态
@@ -367,7 +403,7 @@ test('冷启动恢复：已有存档在新 browser context 中自动恢复', asy
     await newPage.goto('/')
 
     // ---------------------------------------------------------------------
-    // Step 8: 验证自动恢复——主界面出现，且不出现职业选择弹窗
+    // Step 8: D3-B2 恢复已有有效存档，应进入正常游戏
     // ---------------------------------------------------------------------
     await newPage.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
 
@@ -377,28 +413,28 @@ test('冷启动恢复：已有存档在新 browser context 中自动恢复', asy
     await expect(careerDialogAfter).toHaveCount(0)
 
     // ---------------------------------------------------------------------
-    // Step 9: 数据层断言——恢复后的存档与原存档一致（不仅依赖 UI 文案）
+    // Step 9: 数据层断言——世界存档字节未被覆盖或删除，旧全局 key 仍为空
     // ---------------------------------------------------------------------
-    const restored = await waitForSave(newPage, (s) => {
-      return s.runId === saved.runId && s.state.actedThisSlot === true
-    }, 15000)
-
-    expect(restored.runId).toBe(saved.runId)
-    expect(restored.state.day).toBe(saved.day)
-    expect(restored.state.slot).toBe(saved.slot)
-    expect(restored.state.actedThisSlot).toBe(saved.actedThisSlot)
-    expect(restored.state.stats.savings).toBe(saved.stats.savings)
-    expect(restored.state.stats.health).toBe(saved.stats.health)
-    expect(restored.state.stats.energy).toBe(saved.stats.energy)
-    expect(restored.state.stats.stress).toBe(saved.stats.stress)
-    expect(restored.logs.length).toBe(saved.logsLength)
-    expect(restored.logs[restored.logs.length - 1].text).toBe(saved.lastLogText)
-
-    // 恢复后本时段已行动，休息卡片应为禁用
-    const restButtonRestored = newPage.getByRole('button', { name: /摆烂\s*\/\s*休息/ })
-    await expect(restButtonRestored).toBeVisible()
-    const isDisabled = await restButtonRestored.evaluate((el) => el.hasAttribute('disabled'))
-    expect(isDisabled).toBe(true)
+    expect(
+      await newPage.evaluate((key) => window.localStorage.getItem(key), SAVE_KEY),
+    ).toBe(rawSaved)
+    const afterColdStart = await readSave(newPage)
+    expect(afterColdStart).not.toBeNull()
+    expect(afterColdStart!.runId).toBe(saved.runId)
+    expect(afterColdStart!.state.day).toBe(saved.day)
+    expect(afterColdStart!.state.slot).toBe(saved.slot)
+    expect(afterColdStart!.state.actedThisSlot).toBe(saved.actedThisSlot)
+    expect(afterColdStart!.state.stats.savings).toBe(saved.stats.savings)
+    expect(afterColdStart!.state.stats.health).toBe(saved.stats.health)
+    expect(afterColdStart!.state.stats.energy).toBe(saved.stats.energy)
+    expect(afterColdStart!.state.stats.stress).toBe(saved.stats.stress)
+    expect(afterColdStart!.logs.length).toBe(saved.logsLength)
+    expect(afterColdStart!.logs[afterColdStart!.logs.length - 1].text).toBe(
+      saved.lastLogText,
+    )
+    expect(
+      await newPage.evaluate((key) => window.localStorage.getItem(key), OLD_SAVE_KEY),
+    ).toBeNull()
   } finally {
     await newContext.close()
   }

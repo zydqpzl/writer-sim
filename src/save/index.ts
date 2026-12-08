@@ -36,3 +36,7 @@ export * from './worldLifecycle'
 
 // W1-C 迁移模块：仅追加导出
 export * from './saveMigration'
+
+// W1-D2 世界创建模块：仅追加导出
+export * from './newRunSnapshot'
+export * from './worldCreation'

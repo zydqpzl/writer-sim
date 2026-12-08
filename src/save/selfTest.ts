@@ -1791,6 +1791,370 @@ console.log('\n场景 29：GameState 关键字段缺失校验')
   )
 }
 
+// 29c-1: pathScores 缺少必需路线键
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  delete copy.state.pathScores.BALANCED
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'pathScores 缺少路线键应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.pathScores.BALANCED'),
+    '缺少路线键时应定位到具体路线',
+  )
+}
+
+// 29c-2: pathScores 路线分数必须是有限数字
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.pathScores.HOMETOWN_KOL = 'invalid'
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'pathScores 路线分数不是数字应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.pathScores.HOMETOWN_KOL'),
+    '路线分数类型错误时应定位到具体路线',
+  )
+}
+
+// 29c-3: 完整的 activeTraits 结构应通过
+{
+  const save = makeValidSave()
+  save.state.activeTraits = [
+    {
+      id: 'trait_test',
+      name: '测试特质',
+      type: 'BUFF',
+      description: '测试用特质',
+      durationDays: 3,
+      effects: {
+        energyMaxDelta: 10,
+        stressDeltaPerDay: -2,
+        disableActions: ['parttime', 'leave'],
+      },
+    },
+  ]
+  const v = validateGameSave(save)
+  assert(v.valid, '完整且合法的 activeTraits 应通过校验')
+}
+
+// 29c-4: activeTraits 不允许包含 null 等非对象元素
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.activeTraits = [null]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'activeTraits 包含 null 应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.activeTraits[0]'),
+    '特质元素错误应定位到具体数组项',
+  )
+}
+
+// 29c-5: activeTraits 必须包含 effects 对象
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.activeTraits = [{
+    id: 'trait_test', name: '测试特质', type: 'BUFF',
+    description: '测试用特质', durationDays: 3,
+  }]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'activeTraits 缺少 effects 应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.activeTraits[0].effects'),
+    'effects 缺失时应定位到具体字段',
+  )
+}
+
+// 29c-6: activeTraits 的 effects 数值必须是有限数字
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.activeTraits = [{
+    id: 'trait_test', name: '测试特质', type: 'BUFF',
+    description: '测试用特质', durationDays: 3,
+    effects: { energyMaxDelta: 'many' },
+  }]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'activeTraits effects 数值字段类型错误应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.activeTraits[0].effects.energyMaxDelta'),
+    'effects 数值错误时应定位到具体字段',
+  )
+}
+
+// 29c-7: activeTraits 的 type 与 durationDays 必须符合类型定义
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.activeTraits = [{
+    id: 'trait_test', name: '测试特质', type: 'NEUTRAL',
+    description: '测试用特质', durationDays: null, effects: {},
+  }]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'activeTraits 的 type 或 durationDays 非法应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.activeTraits[0].type') &&
+      v.errors.some((e) => e.path === 'state.activeTraits[0].durationDays'),
+    'type 和 durationDays 错误应分别定位到具体字段',
+  )
+}
+
+// 29c-8: activeTraits 的 disableActions 必须使用合法行动类型
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.activeTraits = [{
+    id: 'trait_test', name: '测试特质', type: 'BUFF',
+    description: '测试用特质', durationDays: 3,
+    effects: { disableActions: ['teleport'] },
+  }]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'activeTraits 包含非法 disableActions 应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.activeTraits[0].effects.disableActions[0]'),
+    '非法行动类型应定位到具体数组项',
+  )
+}
+
+// ========================================================================
+// 第二组：careerProjects / marketTrend / pendingEvent.options 深度校验
+// ========================================================================
+
+function makeCareerProjectForValidationTest() {
+  return {
+    id: 'project-validation-test',
+    professionType: 'WRITER',
+    title: '测试作品',
+    phase: 'DEVELOPING',
+    dayCreated: 1,
+    quality: 50,
+    commerciality: 60,
+    memeValue: 40,
+    progress: 100,
+    totalWorkload: 1000,
+    metrics: {
+      viewsOrReaders: 1000,
+      fanConversionRate: 0.1,
+      hypeDecay: 0.05,
+      currentHype: 20,
+    },
+    stats: {
+      totalRevenue: 500,
+      totalFansGained: 100,
+      bugOrControversy: 0,
+      ipValue: 10,
+    },
+  }
+}
+
+// 29f-1: careerProjects 的 metrics / stats 完整结构应通过
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.careerProjects = [makeCareerProjectForValidationTest()]
+  const v = validateGameSave(copy)
+  assert(v.valid, '包含完整 metrics / stats 的 CareerProject 应通过校验')
+}
+
+// 29f-2: careerProjects.metrics 内部字段必须是有限数字
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  const project = makeCareerProjectForValidationTest()
+  project.metrics.currentHype = 'hot' as unknown as number
+  copy.state.careerProjects = [project]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'metrics 内部字段类型错误应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.careerProjects[0].metrics.currentHype'),
+    'metrics 错误应定位到具体字段',
+  )
+}
+
+// 29f-3: careerProjects.stats 内部字段必须是有限数字
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  const project = makeCareerProjectForValidationTest()
+  project.stats.totalRevenue = null as unknown as number
+  copy.state.careerProjects = [project]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'stats 内部字段缺失/类型错误应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.careerProjects[0].stats.totalRevenue'),
+    'stats 错误应定位到具体字段',
+  )
+}
+
+// 29f-4: CareerProject.phase 必须是已定义的生命周期阶段
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  const project = makeCareerProjectForValidationTest()
+  project.phase = 'IN_PROGRESS'
+  copy.state.careerProjects = [project]
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'CareerProject.phase 非法应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.careerProjects[0].phase'),
+    'phase 错误应定位到具体字段',
+  )
+}
+
+// 29g-1: marketTrend 的完整合法结构应通过
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.marketTrend = {
+    id: 'trend-test',
+    name: '测试趋势',
+    hotGenres: ['XUANHUAN', 'HISTORY'],
+    hotTags: ['system', 'rebirth'],
+    hotGimmicks: ['misunderstanding'],
+    decayDays: 12,
+    saturation: { system: 3, rebirth: 1 },
+    favoredGenre: 'XUANHUAN',
+    tone: '热烈',
+  }
+  const v = validateGameSave(copy)
+  assert(v.valid, '完整合法的 marketTrend 应通过校验')
+}
+
+// 29g-2: marketTrend.hotGenres 必须使用有效 MainGenre
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.marketTrend.hotGenres = ['ROMANCE']
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'marketTrend.hotGenres 含非法题材应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.marketTrend.hotGenres[0]'),
+    '非法题材应定位到具体数组项',
+  )
+}
+
+// 29g-3: marketTrend 的标签数组和 decayDays 必须符合结构类型
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.marketTrend.hotTags = ['valid', 123]
+  copy.state.marketTrend.decayDays = 'soon'
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'marketTrend 标签元素或 decayDays 类型错误应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.marketTrend.hotTags[1]') &&
+      v.errors.some((e) => e.path === 'state.marketTrend.decayDays'),
+    '标签元素和 decayDays 错误应分别定位',
+  )
+}
+
+// 29g-4: marketTrend.saturation 的值必须是有限数字
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.marketTrend.saturation = { system: 'many' }
+  const v = validateGameSave(copy)
+  assert(!v.valid, 'marketTrend.saturation 含非数字值应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'state.marketTrend.saturation.system'),
+    'saturation 错误应定位到具体键',
+  )
+}
+
+// 29h-1: pendingEvent.options 的完整合法结构应通过
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.pendingEvent = {
+    id: 1,
+    type: 'major_branch',
+    title: '人生岔路口',
+    icon: '🛤️',
+    tone: 'critical',
+    text: '选择接下来的人生方向',
+    effects: [],
+    options: [{
+      text: '回到老家',
+      effects: { savings: -100, stress: -5, fans: 10 },
+      getCard: 'card-test',
+      outcomeLog: '你决定回到老家',
+      setLocation: 'hometown',
+    }],
+  }
+  const v = validateGameSave(copy)
+  assert(v.valid, '包含完整合法字段的 pendingEvent.options 应通过校验')
+}
+
+// 29h-2: pendingEvent.options.effects 的属性值必须是有限数字
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.pendingEvent = {
+    id: 1, type: 'major_branch', title: '测试', icon: 'x', tone: 'neutral',
+    text: '测试', effects: [], options: [{ text: '选择', effects: { health: 'high' } }],
+  }
+  const v = validateGameSave(copy)
+  assert(!v.valid, '选项 effects 含非数字属性应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'pendingEvent.options[0].effects.health'),
+    '选项 effects 错误应定位到具体属性',
+  )
+}
+
+// 29h-3: pendingEvent.options 的可选字符串字段必须符合类型
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.pendingEvent = {
+    id: 1, type: 'major_branch', title: '测试', icon: 'x', tone: 'neutral',
+    text: '测试', effects: [], options: [{ text: '选择', getCard: 123, outcomeLog: false }],
+  }
+  const v = validateGameSave(copy)
+  assert(!v.valid, '选项 getCard / outcomeLog 类型错误应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'pendingEvent.options[0].getCard') &&
+      v.errors.some((e) => e.path === 'pendingEvent.options[0].outcomeLog'),
+    'getCard 和 outcomeLog 错误应分别定位',
+  )
+}
+
+// 29h-4: pendingEvent.options.setLocation 只能是合法地点
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.pendingEvent = {
+    id: 1, type: 'major_branch', title: '测试', icon: 'x', tone: 'neutral',
+    text: '测试', effects: [], options: [{ text: '选择', setLocation: 'moon' }],
+  }
+  const v = validateGameSave(copy)
+  assert(!v.valid, '选项 setLocation 非法应校验失败')
+  assert(
+    v.errors.some((e) => e.path === 'pendingEvent.options[0].setLocation'),
+    'setLocation 错误应定位到具体字段',
+  )
+}
+
+// 29i: 结构合法但超出常见业务范围的有限数字仍应通过
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  const project = makeCareerProjectForValidationTest()
+  project.metrics.viewsOrReaders = -100
+  project.metrics.currentHype = 250
+  project.stats.totalRevenue = -5000
+  copy.state.careerProjects = [project]
+  copy.state.marketTrend.decayDays = -10
+  copy.state.marketTrend.saturation = { system: -3 }
+  copy.pendingEvent = {
+    id: 1, type: 'major_branch', title: '测试', icon: 'x', tone: 'neutral',
+    text: '测试', effects: [], options: [{ text: '选择', effects: { energy: 500, savings: -100000 } }],
+  }
+  const v = validateGameSave(copy)
+  assert(v.valid, '有限数字即使超出常见业务范围也不应被结构校验拒绝')
+}
+
 // 29d: 缺少 housingId（字符串字段）
 {
   const save = makeValidSave()
@@ -2866,6 +3230,173 @@ console.log('\n场景 64：主存档删除失败时，主存档必须保留')
     '主存档原始字符串与删除前完全一致',
   )
   assert(!mockLs._has(SAVE_KEY_TEMP), '临时存档已经成功删除')
+}
+
+// ========================================================================
+// 第三组：背包、平台生态及作者档案深度校验
+// ========================================================================
+
+console.log('第三组：背包、平台生态及作者档案深度校验')
+
+// 31a：灵感卡牌背包按真实 InspirationCard 结构校验
+{
+  const save = makeValidSave()
+  save.state.inventory = [{
+    id: 'card_test', name: '测试卡牌', description: '测试描述',
+    quality: '稀有', genre: '人物观察', viralRate: 0.2, familyApprovalCost: -3,
+  }]
+  assert(validateGameSave(save).valid, '完整的灵感卡牌应通过校验')
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.inventory[0].quality = '神话'
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.inventory[0].quality'), '非法卡牌稀有度应被定位')
+}
+
+// 31b：卡牌可选数值必须是有限数字，题材必须来自白名单
+{
+  const save = makeValidSave()
+  save.state.inventory = [{ id: 'c', name: '卡', description: '', quality: '普通', genre: '喜剧', viralRate: Infinity }]
+  const v = validateGameSave(save)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.inventory[0].viralRate'), '卡牌 viralRate 非有限数字应失败')
+  const copy = JSON.parse(serializeSave(makeValidSave()))
+  copy.state.inventory = [{ id: 'c', name: '卡', description: '', quality: '普通', genre: '未知题材' }]
+  const v2 = validateGameSave(copy)
+  assert(!v2.valid && v2.errors.some((e) => e.path === 'state.inventory[0].genre'), '非法卡牌题材应失败')
+}
+
+// 31c：写作灵感的 statBonus 和可选 specialTag 深度校验
+{
+  const save = makeValidSave()
+  save.state.inspirations = [{
+    id: 'inspiration_test', name: '观察素材', description: '描述', source: '兼职经历',
+    statBonus: { quality: 5, commerciality: -2, memeValue: 3 }, specialTag: 'daily_life',
+  }]
+  assert(validateGameSave(save).valid, '完整写作灵感应通过校验')
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.inspirations[0].statBonus.quality = 'high'
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.inspirations[0].statBonus.quality'), '灵感加成类型错误应被定位')
+}
+
+// 31d：作者梗的 reputation 白名单与可选日期字段
+{
+  const save = makeValidSave()
+  save.state.unlockedMemes = [{ id: 'meme_1', name: '名场面', originBookTitle: '测试书', reputation: 'FUNNY', usageCount: 2, lastUsedDay: 4 }]
+  assert(validateGameSave(save).valid, '完整作者梗应通过校验')
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.unlockedMemes[0].reputation = 'GOOD'
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.unlockedMemes[0].reputation'), '非法作者梗口碑应失败')
+}
+
+// 31e：平台生态五类数组的元素结构均可通过
+{
+  const save = makeValidSave()
+  save.state.platformEcosystem = {
+    npcs: [{ id: 'npc_1', name: '同行', style: 'SPEED_RUN', currentBookTitle: '连载作品', platformId: 'ZHONGDIAN', hype: 20, wordCount: 1000, quality: 60, commerciality: 50, memeValue: 10, readerRetention: 0.2, status: 'ACTIVE', consecutiveDailyUpdates: 3, bookAgeDays: 10, relationship: -5, hasMetPlayer: false }],
+    leaderboards: [{ platformId: 'ZHONGDIAN', boardType: 'NEW_BOOK', entries: [{ type: 'npc', id: 'npc_1', rank: 1, score: 88, title: '作品', author: '同行' }], updatedDay: 10 }],
+    rumors: [{ id: 'rumor_1', day: 10, platformId: 'KUAIYUE', text: '平台传闻', involvesPlayer: false }],
+    interactions: [{ id: 'interaction_1', day: 10, platformId: 'SUCHUAN', npcId: 'npc_1', npcName: '同行', type: 'PRAISE', text: '互动文本', effect: { hype: 3, relationshipDelta: 2 } }],
+    memeTrends: [{ memeId: 'meme_1', memeName: '梗', originBookTitle: '作品', heat: 20, references: 4, platformId: 'LVJIANG' }],
+  }
+  assert(validateGameSave(save).valid, '五类平台生态条目完整时应通过校验')
+}
+
+// 31f：平台生态的枚举和深层字段错误应准确定位
+{
+  const save = makeValidSave()
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.platformEcosystem.npcs = [{ id: 'npc', name: '同行', style: 'UNKNOWN', currentBookTitle: '书', platformId: 'ZHONGDIAN', hype: 1, wordCount: 1, quality: 1, commerciality: 1, memeValue: 1, readerRetention: 1, status: 'ACTIVE', consecutiveDailyUpdates: 1, bookAgeDays: 1, relationship: 0, hasMetPlayer: false }]
+  copy.state.platformEcosystem.leaderboards = [{ platformId: 'ZHONGDIAN', boardType: 'NEW_BOOK', entries: [{ type: 'alien', id: 'x', rank: 'first', score: 1, title: '书', author: '作者' }], updatedDay: 1 }]
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.platformEcosystem.npcs[0].style'), '非法 NPC 风格应失败')
+  assert(v.errors.some((e) => e.path === 'state.platformEcosystem.leaderboards[0].entries[0].type'), '非法榜单条目类型应失败')
+  assert(v.errors.some((e) => e.path === 'state.platformEcosystem.leaderboards[0].entries[0].rank'), '榜单排名类型错误应失败')
+}
+
+// 31g：作者档案履历、题材化学反应与全局效果深度校验
+{
+  const save = makeValidSave()
+  save.state.authorProfile.backgrounds = [{
+    id: 'background_1', name: '历史专业', category: 'EDUCATION', description: '专业背景',
+    skillModifiers: { prose: 1, domainKnowledge: { history: 20 } },
+    genreSynergies: [{ targetGenre: 'HISTORY', qualityBonus: 0.2, commercialityBonus: 0.1, uniqueReaderComments: ['考据扎实'], synergyName: '专业优势', requiredDomain: { domain: 'history', min: 10 } }],
+    globalEffects: { startingFans: 10, retentionModifier: 0.02 },
+  }]
+  assert(validateGameSave(save).valid, '完整作者履历及加成应通过校验')
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.authorProfile.backgrounds[0].category = 'UNKNOWN'
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.authorProfile.backgrounds[0].category'), '非法履历分类应失败')
+}
+
+// 31h：作者五维领域知识、履历加成数值及进化阶段校验
+{
+  const save = makeValidSave()
+  save.state.authorProfile.skills.domainKnowledge = { history: 30 }
+  save.state.authorProfile.evolutionStage = 'RISING_STAR'
+  assert(validateGameSave(save).valid, '合法领域知识与进化阶段应通过')
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.authorProfile.skills.domainKnowledge.history = NaN
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.authorProfile.skills.domainKnowledge.history'), '领域知识非有限数字应失败')
+}
+
+// 31i：作家生涯档案的题材映射和平台数据内部结构校验
+{
+  const save = makeValidSave()
+  save.state.writerCareerProfile.genreMastery.HISTORY.proficiency = 120
+  save.state.writerCareerProfile.platformCareer.ZHONGDIAN.totalRevenue = -100
+  assert(validateGameSave(save).valid, '结构正确的档案不应因业务数值超出常见范围而失败')
+  const copy = JSON.parse(serializeSave(save))
+  copy.state.writerCareerProfile.genreMastery.HISTORY.genre = 'URBAN'
+  copy.state.writerCareerProfile.platformCareer.KUAIYUE.totalFans = 'many'
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.writerCareerProfile.genreMastery.HISTORY.genre'), '题材映射标识不一致应失败')
+  assert(v.errors.some((e) => e.path === 'state.writerCareerProfile.platformCareer.KUAIYUE.totalFans'), '平台累计粉丝类型错误应失败')
+}
+
+// 31j：作者档案可选字段缺省仍兼容，负数/大数等有限数值不做业务限制
+{
+  const save = makeValidSave()
+  save.state.inventory = [{ id: 'c', name: '卡', description: '', quality: '普通', genre: '哲思' }]
+  save.state.inspirations = [{ id: 'i', name: '灵感', description: '', source: '', statBonus: {} }]
+  save.state.unlockedMemes = [{ id: 'm', name: '梗', originBookTitle: '', reputation: 'INFAMOUS', usageCount: -2 }]
+  save.state.authorProfile.skills.prose = 999
+  assert(validateGameSave(save).valid, '可选字段缺省且有限数值超出常见范围仍应通过')
+}
+
+// 31k：平台传闻、互动与 meme 趋势的内部字段都必须符合类型
+{
+  const copy = JSON.parse(serializeSave(makeValidSave()))
+  copy.state.platformEcosystem.rumors = [{ id: 'r', day: 1, platformId: 'UNKNOWN', text: '传闻', involvesPlayer: false }]
+  copy.state.platformEcosystem.interactions = [{ id: 'i', day: 1, platformId: 'ZHONGDIAN', npcId: 'n', npcName: '同行', type: 'IGNORE', text: '互动', effect: { hype: 'high' } }]
+  copy.state.platformEcosystem.memeTrends = [{ memeId: 'm', memeName: '梗', originBookTitle: '书', heat: 1, references: 'many', platformId: 'KUAIYUE' }]
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.platformEcosystem.rumors[0].platformId'), '非法传闻平台 ID 应失败')
+  assert(v.errors.some((e) => e.path === 'state.platformEcosystem.interactions[0].type'), '不允许的互动类型应失败')
+  assert(v.errors.some((e) => e.path === 'state.platformEcosystem.interactions[0].effect.hype'), '互动效果数值类型错误应失败')
+  assert(v.errors.some((e) => e.path === 'state.platformEcosystem.memeTrends[0].references'), 'meme 引用次数类型错误应失败')
+}
+
+// 31l：作家生涯档案必须包含各题材与各平台的映射项
+{
+  const copy = JSON.parse(serializeSave(makeValidSave()))
+  delete copy.state.writerCareerProfile.genreMastery.HISTORY
+  copy.state.writerCareerProfile.platformCareer.KUAIYUE.currentRankId = 7
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.writerCareerProfile.genreMastery.HISTORY'), '缺少题材掌握度映射项应失败')
+  assert(v.errors.some((e) => e.path === 'state.writerCareerProfile.platformCareer.KUAIYUE.currentRankId'), '平台当前等级 ID 类型错误应失败')
+}
+
+// 31m：灵感特殊标签与作者梗最后使用日期的可选字段仍需符合类型
+{
+  const copy = JSON.parse(serializeSave(makeValidSave()))
+  copy.state.inspirations = [{ id: 'i', name: '灵感', description: '', source: '', statBonus: {}, specialTag: 9 }]
+  copy.state.unlockedMemes = [{ id: 'm', name: '梗', originBookTitle: '', reputation: 'LEGEND', usageCount: 1, lastUsedDay: 'yesterday' }]
+  const v = validateGameSave(copy)
+  assert(!v.valid && v.errors.some((e) => e.path === 'state.inspirations[0].specialTag'), '灵感 specialTag 类型错误应失败')
+  assert(v.errors.some((e) => e.path === 'state.unlockedMemes[0].lastUsedDay'), '作者梗 lastUsedDay 类型错误应失败')
 }
 
 // ========================================================================

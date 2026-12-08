@@ -13,6 +13,7 @@ interface Props {
   onEmergency: () => void
   onOpenAssetStore: () => void
   onOpenAchievements: () => void
+  onSwitchWorld: () => void
   onToggleDebug: () => void
   debugOpen: boolean
 }
@@ -50,6 +51,7 @@ export default function TopBar({
   onEmergency,
   onOpenAssetStore,
   onOpenAchievements,
+  onSwitchWorld,
   onToggleDebug,
   debugOpen,
 }: Props) {
@@ -111,6 +113,13 @@ export default function TopBar({
 
       {/* 右侧：战略入口 */}
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onSwitchWorld}
+          className="rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100"
+        >
+          🌍 切换世界
+        </button>
         <button
           type="button"
           onClick={onEmergency}

@@ -141,6 +141,25 @@ export function legacyPointsFor(ending: Ending): number {
 
 const LEGACY_KEY = 'freelancer-survival-legacy-v1'
 
+/**
+ * 构造一份全新的默认遗产档案。
+ *
+ * 统一来源：旧全局遗产缺失时的兜底、新世界初始化均调用本函数，
+ * 避免在多处复制默认字段造成维护分叉。不读取 localStorage。
+ */
+export function createDefaultLegacyProfile(): LegacyProfile {
+  return {
+    totalLegacyPoints: 0,
+    unlockedEndingIds: [],
+    unlockedIdentityIds: ['default'],
+    keptCardIds: [],
+    unlockedMemes: [],
+    unlockedAchievementIds: [],
+    totalRuns: 0,
+    settledRunIds: [],
+  }
+}
+
 export function loadLegacyProfile(): LegacyProfile {
   try {
     const raw = localStorage.getItem(LEGACY_KEY)
@@ -163,16 +182,7 @@ export function loadLegacyProfile(): LegacyProfile {
   } catch {
     // ignore
   }
-  return {
-    totalLegacyPoints: 0,
-    unlockedEndingIds: [],
-    unlockedIdentityIds: ['default'],
-    keptCardIds: [],
-    unlockedMemes: [],
-    unlockedAchievementIds: [],
-    totalRuns: 0,
-    settledRunIds: [],
-  }
+  return createDefaultLegacyProfile()
 }
 
 export type SaveLegacyResult =

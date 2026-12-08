@@ -65,28 +65,36 @@ import {
   getDailyRent,
 } from '../data/lifestyleItems'
 import {
-  STARTING_IDENTITIES,
   applyLegacyOpeningEffects,
-  buildInitialState,
-  loadLegacyProfile,
-  resolveKeptCards,
-  saveLegacyProfile,
+  createDefaultLegacyProfile,
   settleLegacy,
 } from '../data/legacy'
 import type { LegacyProfile, StartingIdentity } from '../data/legacy'
 import type { ProfessionType } from '../types/career'
 import { WRITER_ACTION_BY_ID } from '../data/writer'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
-import {
-  STARTING_IDENTITY_BACKGROUNDS,
-} from '../data/backgrounds'
 import { PLATFORMS, getPlatformAuthorRank } from '../data/platforms'
 import { generateMarketTrend, tickMarketTrend } from '../data/marketTrends'
 import { simulatePlatformDaily } from '../engine/platformEngine'
-import { loadSave, deleteSave, writeSave } from '../save/saveStorage'
+import { deleteWorldSave, writeWorldSave } from '../save/worldSaveStorage'
+import { writeWorldLegacy } from '../save/worldLegacyStorage'
+import {
+  createSessionId,
+  isSameSaveIdentity,
+} from '../save/worldSession'
+import type { SaveRequestIdentity } from '../save/worldSession'
 import type { GameSave } from '../save/saveTypes'
+import { resetWorldBoot, runWorldBootSync } from '../save/worldBoot'
+import type { WorldBootResult } from '../save/worldBoot'
+import { computeStartState } from '../save/newRunSnapshot'
+import {
+  runWorldCreationAsync,
+} from '../save/worldCreation'
+import type {
+  WorldCreationOptions,
+  WorldCreationResult,
+} from '../save/worldCreation'
 import { SAVE_SCHEMA_VERSION, GAME_VERSION } from '../save/saveTypes'
-import { ENDING_BY_ID } from '../data/endings'
 import {
   abandonWriterProject,
   applyInspirationToWriterProject,
@@ -95,7 +103,6 @@ import {
   checkAuthorEvolution,
   completeWriterProject,
   computeAuthorRank,
-  createAuthorProfile,
   createWriterProject,
   dailyTickWriter,
   generateMemeFromProject,
@@ -398,6 +405,60 @@ export interface StartSetup {
   keptCardIds?: string[]
 }
 
+/** 生成一局新人生的唯一 ID（与既有 restart 流程保持一致） */
+function createRunId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
+  return `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 复用现有新局计算：初始状态 + 遗产开局效果 */
+function buildNewGameOpening(
+  setup: StartSetup | undefined,
+  legacy: LegacyProfile,
+): ReturnType<typeof applyLegacyOpeningEffects> {
+  const base = computeStartState(setup, legacy)
+  return applyLegacyOpeningEffects(base, legacy.lastRunSummary)
+}
+
+/** 构造新局初始日志（消耗模块级 logIdSeed） */
+function createNewGameLogs(
+  opening: ReturnType<typeof applyLegacyOpeningEffects>,
+): LogEntry[] {
+  return [
+    {
+      id: logIdSeed++,
+      day: 1,
+      slot: 'morning',
+      kind: 'system',
+      text: '毕业两个月试用期开始，你的自由职业生存挑战正式启动。',
+    },
+    ...opening.result.logs.map((l) => ({
+      id: logIdSeed++,
+      day: 1,
+      slot: 'morning' as const,
+      kind: l.kind,
+      text: l.text,
+    })),
+  ]
+}
+
+/** 构造新局 opening 事件（消耗模块级 eventIdSeed） */
+function createNewGamePendingEvent(
+  opening: ReturnType<typeof applyLegacyOpeningEffects>,
+): GameEvent | null {
+  const popup = opening.result.popup
+  if (!popup) return null
+  return {
+    id: eventIdSeed++,
+    type: 'major_branch',
+    title: popup.title,
+    icon: '🌀',
+    tone: popup.tone,
+    text: popup.text,
+    effects: popup.effects,
+  }
+}
+
 /** 游戏启动状态
  *
  *  - new_game：正常新局（无存档）
@@ -414,6 +475,50 @@ export type BootStatus =
   | 'incompatible'
   | 'read_error'
   | 'already_settled'
+  // W1-D1 启动编排新增状态（均不开放可写游戏运行态）
+  | 'migration_error'
+  | 'world_registry_error'
+  | 'no_world'
+  | 'world_data_error'
+  | 'world_transition'
+
+/** 启动初始化结果（W1-D1：不再由旧单存档直接决定） */
+type BootInit =
+  | {
+      bootStatus: 'new_game'
+      worldId: string
+      legacyProfile: LegacyProfile
+      worldBoot: WorldBootResult
+    }
+  | {
+      bootStatus: 'restored'
+      worldId: string
+      legacyProfile: LegacyProfile
+      save: GameSave
+      chainState: {
+        chain: EventChain | null
+        stepId: string | null
+        depth: number
+        valid: boolean
+        reason?: string
+      }
+      ending: Ending | null
+      worldBoot: WorldBootResult
+    }
+  | {
+      bootStatus: 'corrupted' | 'incompatible' | 'read_error' | 'already_settled'
+      error: string
+    }
+  | {
+      bootStatus:
+        | 'migration_error'
+        | 'world_registry_error'
+        | 'no_world'
+        | 'world_data_error'
+        | 'world_transition'
+      error?: string
+      worldBoot: WorldBootResult
+    }
 
 /** 根据存档中的事件链状态重建运行时事件链
  *
@@ -477,107 +582,86 @@ export function restoreEventChainState(
   }
 }
 
-function computeStartState(
-  setup: StartSetup | undefined,
-  profile: LegacyProfile,
-): GameState {
-  const identity = setup?.identity ?? STARTING_IDENTITIES[0]
-  const keptCards = resolveKeptCards(setup?.keptCardIds ?? [])
-  const state = buildInitialState(identity, keptCards, profile)
-  // 根据开局身份映射默认履历标签
-  const backgroundIds = STARTING_IDENTITY_BACKGROUNDS[identity.id] ?? []
-  // 开局默认入住城中村，获得对应居住 Buff
-  const { traits: housingTraits } = grantTrait(
-    state.activeTraits,
-    'trait_housing_shanty',
-  )
-  return {
-    ...state,
-    professionType: setup?.profession ?? 'WRITER',
-    authorProfile: createAuthorProfile(
-      state.authorProfile.penName,
-      backgroundIds,
-    ),
-    activeTraits: housingTraits,
-  }
-}
 
 export function useGame(initialSetup?: StartSetup) {
   const [startSetup, setStartSetup] = useState<StartSetup | undefined>(initialSetup)
-  const [legacyProfile, setLegacyProfile] = useState<LegacyProfile>(() => loadLegacyProfile())
+  const [bootVersion, setBootVersion] = useState(0)
 
   // ====== 启动存档恢复 ======
   // 只在首次渲染时计算一次，决定是新局还是恢复存档
-  const bootInit = useMemo(() => {
-    // 直接读取遗产档案（避免依赖 state 变量引发的 lint 警告）
-    const legacy = loadLegacyProfile()
-    // 读取存档（同步读取 localStorage）
-    const saveResult = loadSave()
+  const bootInit = useMemo<BootInit>(() => {
+    // W1-D1：迁移闸门 → 只读索引探测 → 当前世界解析 → 存档/遗产只读探测
+    // 不再直接读取旧单存档；所有结果均不开放可写游戏运行态。
+    const boot = runWorldBootSync()
 
-    if (saveResult.status === 'valid') {
-      const save = saveResult.data
-
-      // 检查 runId 是否已结算：已结算的局不能作为进行中游戏恢复
-      const settled = legacy.settledRunIds.includes(save.runId)
-      if (settled) {
+    switch (boot.status) {
+      case 'new_game':
+        // W1-D3-A：人生存档为空 + 当前世界主遗产有效，使用该世界遗产开启新生命
         return {
-          bootStatus: 'already_settled' as const,
-          error: `本局 runId(${save.runId}) 已完成遗产结算，不能继续游戏`,
-          saveResult,
+          bootStatus: 'new_game',
+          worldId: boot.worldId,
+          legacyProfile: boot.legacy.data,
+          worldBoot: boot,
         }
-      }
-
-      // 恢复事件链：校验 chainId 和 stepId 是否匹配当前配置
-      const chainState = restoreEventChainState(
-        save.eventChain.chainId,
-        save.eventChain.stepId,
-        save.eventChain.stepDepth,
-      )
-      if (!chainState.valid) {
-        console.warn(
-          '[boot] 事件链恢复失败，已安全降级为无事件链状态:',
-          chainState.reason,
-        )
-      }
-
-      // 恢复结局：根据 endingId 查找静态配置
-      const ending = save.endingId ? (ENDING_BY_ID[save.endingId] ?? null) : null
-      if (save.endingId && !ending) {
-        console.warn(
-          `[boot] 结局 ID 未找到，已忽略: ${save.endingId}`,
-        )
-      }
-
-      // 恢复 ID 种子（模块级计数器）
-      logIdSeed = save.logIdSeed
-      eventIdSeed = save.eventIdSeed
-
-      return {
-        bootStatus: 'restored' as const,
-        save,
-        chainState,
-        ending,
-      }
+      case 'restored':
+        // W1-D3-B2：启动编排已完成严格 primary-only 校验与事件链/结局校验，
+        // 这里只做数据映射，不读取任何旧全局遗产，也不产生写入。
+        return {
+          bootStatus: 'restored',
+          worldId: boot.worldId,
+          legacyProfile: boot.legacy.data,
+          save: boot.save.data,
+          chainState: {
+            chain: boot.chainState.chain,
+            stepId: boot.chainState.stepId,
+            depth: boot.chainState.depth,
+            valid: true,
+          },
+          ending: boot.ending,
+          worldBoot: boot,
+        }
+      case 'migration_failed':
+        return {
+          bootStatus: 'migration_error',
+          error: boot.error,
+          worldBoot: boot,
+        }
+      case 'registry_error':
+        return {
+          bootStatus: 'world_registry_error',
+          error: boot.error,
+          worldBoot: boot,
+        }
+      case 'no_world':
+        return { bootStatus: 'no_world', worldBoot: boot }
+      case 'world_blocked':
+        return {
+          bootStatus: 'world_data_error',
+          error: boot.error,
+          worldBoot: boot,
+        }
+      case 'world_transition':
+        return {
+          bootStatus: 'world_transition',
+          error: '当前处于只读过渡状态，D3 完成前暂不开放游戏',
+          worldBoot: boot,
+        }
     }
+  }, [bootVersion]) // 仅在首次渲染或显式刷新启动时执行
 
-    if (saveResult.status === 'empty') {
-      // 无存档：正常新局
-      return { bootStatus: 'new_game' as const }
-    }
-
-    // 异常状态：corrupted / incompatible / read_error
-    return {
-      bootStatus: saveResult.status as 'corrupted' | 'incompatible' | 'read_error',
-      error: saveResult.error,
-      saveResult,
-    }
-  }, []) // 仅首次渲染执行
+  // 遗产来源：正常启动（new_game / restored）一律使用当前世界启动探测得到的遗产。
+  // 阻断状态不进入游戏，运行时占位使用默认构造函数，
+  // 不再从旧全局 legacy key 读取并混入当前世界。
+  const [legacyProfile, setLegacyProfile] = useState<LegacyProfile>(() => {
+    if (bootInit.bootStatus === 'new_game') return bootInit.legacyProfile
+    if (bootInit.bootStatus === 'restored') return bootInit.legacyProfile
+    return createDefaultLegacyProfile()
+  })
 
   // 新局初始状态（仅在 bootStatus 为 new_game 时使用）
   const newGameInit = useMemo(() => {
     if (bootInit.bootStatus !== 'new_game') return null
-    const s = computeStartState(startSetup, legacyProfile)
-    return applyLegacyOpeningEffects(s, legacyProfile.lastRunSummary)
+    return buildNewGameOpening(startSetup, legacyProfile)
   }, [bootInit.bootStatus, startSetup, legacyProfile])
 
   // ====== 状态初始化 ======
@@ -598,22 +682,7 @@ export function useGame(initialSetup?: StartSetup) {
       return bootInit.save.logs
     }
     if (newGameInit) {
-      return [
-        {
-          id: logIdSeed++,
-          day: 1,
-          slot: 'morning',
-          kind: 'system',
-          text: '毕业两个月试用期开始，你的自由职业生存挑战正式启动。',
-        },
-        ...newGameInit.result.logs.map((l) => ({
-          id: logIdSeed++,
-          day: 1,
-          slot: 'morning' as const,
-          kind: l.kind,
-          text: l.text,
-        })),
-      ]
+      return createNewGameLogs(newGameInit)
     }
     // 异常状态占位
     return [
@@ -625,16 +694,8 @@ export function useGame(initialSetup?: StartSetup) {
     if (bootInit.bootStatus === 'restored') {
       return bootInit.save.pendingEvent
     }
-    if (newGameInit && newGameInit.result.popup) {
-      return {
-        id: eventIdSeed++,
-        type: 'major_branch',
-        title: newGameInit.result.popup.title,
-        icon: '🌀',
-        tone: newGameInit.result.popup.tone,
-        text: newGameInit.result.popup.text,
-        effects: newGameInit.result.popup.effects,
-      }
+    if (newGameInit) {
+      return createNewGamePendingEvent(newGameInit)
     }
     return null
   })
@@ -658,6 +719,129 @@ export function useGame(initialSetup?: StartSetup) {
 
   // 启动状态
   const [bootStatus, setBootStatus] = useState<BootStatus>(bootInit.bootStatus)
+
+  // ====== 运行时世界会话身份（W1-D3-A） ======
+  // worldId 标识当前世界；sessionId 标识当前世界中的一局人生（仅运行时，不写入 GameSave）
+  const [worldId, setWorldId] = useState<string | null>(
+    bootInit.bootStatus === 'new_game' || bootInit.bootStatus === 'restored'
+      ? bootInit.worldId
+      : null,
+  )
+  const [sessionId, setSessionId] = useState<string | null>(() =>
+    bootInit.bootStatus === 'new_game' || bootInit.bootStatus === 'restored'
+      ? createSessionId()
+      : null,
+  )
+  // 当前有效身份：每次渲染同步，供写入前二次校验
+  // identityInvalidatedRef 为 true 时强制为 null，防止刷新期间旧状态被写回
+  const identityInvalidatedRef = useRef(false)
+  const currentIdentityRef = useRef<SaveRequestIdentity | null>(null)
+  currentIdentityRef.current = identityInvalidatedRef.current
+    ? null
+    : worldId && sessionId
+      ? { worldId, sessionId, runId }
+      : null
+  // 本次渲染捕获的身份：所有保存请求必须携带它；旧闭包只能携带旧身份
+  const requestIdentity = currentIdentityRef.current
+  // 最新 runId（供不依赖 runId 的 effect 读取，避免重启时误触发身份重建）
+  const runIdRef = useRef(runId)
+  runIdRef.current = runId
+
+  // ====== 生命周期代次（W1-D3-B1） ======
+  // 每次身份建立或失效（刷新启动、重开、结算、错误恢复）都递增。
+  // 旧闭包在调用时携带的是旧代次，必须在任何破坏性操作前拒绝，
+  // 用于区分“结算后无会话的合法重新开始”与“刷新前捕获的旧回调”。
+  const [lifecycleEpoch, setLifecycleEpoch] = useState(0)
+  const lifecycleEpochRef = useRef(0)
+  const bumpLifecycleEpoch = useCallback(() => {
+    lifecycleEpochRef.current += 1
+    setLifecycleEpoch(lifecycleEpochRef.current)
+  }, [])
+
+  // 自动保存门控与待保存请求（提前声明，供 refreshWorldBoot 同步作废使用）
+  const autoSaveEnabledRef = useRef(false)
+  const saveRequestedRef = useRef<SaveRequestIdentity | null>(null)
+
+  // 启动状态与最新一次启动解析保持同步（仅在显式刷新启动时变化）
+  useEffect(() => {
+    setBootStatus(bootInit.bootStatus)
+  }, [bootInit])
+
+  /** 重新解析启动状态：清空 D1 启动缓存并重新执行启动编排
+   *
+   *  W1-D3-A 修复：刷新必须“同步”作废旧会话身份，不能等 React effect：
+   *  - 关闭自动保存；
+   *  - 清空待处理保存请求；
+   *  - currentIdentityRef 立即置 null；
+   *  - 运行时 sessionId 立即作废。
+   *  新身份只在新的启动解析完成后由 effect 建立。
+   */
+  const refreshWorldBoot = useCallback(() => {
+    identityInvalidatedRef.current = true
+    autoSaveEnabledRef.current = false
+    saveRequestedRef.current = null
+    currentIdentityRef.current = null
+    setSessionId(null)
+    setWorldId(null)
+    resetWorldBoot()
+    // 同步推进代次：刷新前创建的 restart / dismissSaveError 闭包立即失效
+    bumpLifecycleEpoch()
+    setBootVersion((v) => v + 1)
+  }, [bumpLifecycleEpoch])
+
+  /**
+   * 校验一次破坏性操作（restart / dismissSaveError）的调用上下文。
+   *
+   * 必须在任何删除、写入或 setState 之前调用；返回 null 表示允许，
+   * 否则返回拒绝原因。判定只使用“调用时”的实时身份与“渲染时”捕获的身份，
+   * 不读取最新快照来伪装旧请求。
+   */
+  const guardDestructiveMutation = useCallback(
+    (capturedEpoch: number): string | null => {
+      // 1) 代次必须一致：刷新 / 重开 / 结算之后，旧闭包一律失效
+      if (capturedEpoch !== lifecycleEpochRef.current) {
+        return '当前世界会话已失效，已拒绝旧会话操作（W1-D3-B1）'
+      }
+      // 2) 刷新窗口内身份被同步作废，禁止任何破坏性操作
+      if (identityInvalidatedRef.current) {
+        return '当前世界会话已失效，已拒绝旧会话操作（W1-D3-B1）'
+      }
+      const live = currentIdentityRef.current
+      // 3) 存在有效会话时，闭包捕获的身份必须与当前身份完全一致
+      if (live !== null && !isSameSaveIdentity(requestIdentity, live)) {
+        return '当前世界会话已失效，已拒绝旧会话操作（W1-D3-B1）'
+      }
+      // 4) 没有有效会话时，只允许来自“无会话渲染”的合法调用
+      //    （例如结算后等待开始下一轮人生）；旧会话闭包必然携带非空身份
+      if (live === null && requestIdentity !== null) {
+        return '当前世界会话已失效，已拒绝旧会话操作（W1-D3-B1）'
+      }
+      return null
+    },
+    [requestIdentity],
+  )
+
+  // 世界创建（D2）：受控 API，不改动启动门禁，不开放正常游戏状态
+  const [worldCreationResult, setWorldCreationResult] =
+    useState<WorldCreationResult | null>(null)
+  const [worldCreationRunning, setWorldCreationRunning] = useState(false)
+
+  const createWorld = useCallback(
+    async (options: WorldCreationOptions = {}) => {
+      setWorldCreationRunning(true)
+      try {
+        const result = await runWorldCreationAsync(options)
+        setWorldCreationResult(result)
+        if (result.status === 'created') {
+          refreshWorldBoot()
+        }
+        return result
+      } finally {
+        setWorldCreationRunning(false)
+      }
+    },
+    [refreshWorldBoot],
+  )
 
   // 结算同步锁：防止同一事件循环中的重复调用（如双击）
   const settleLockRef = useRef(false)
@@ -685,15 +869,24 @@ export function useGame(initialSetup?: StartSetup) {
   // ====== 自动保存 ======
   // 自动保存是否已启用（生命周期门控）：仅在游戏有效进行中为 true
   // 初始为 false，由启动恢复 / 新局创建逻辑显式启用
-  const autoSaveEnabledRef = useRef(false)
-  // 是否有待处理的保存请求：动作函数设置为 true，useEffect 消费后重置为 false
-  const saveRequestedRef = useRef(false)
+  // （autoSaveEnabledRef / saveRequestedRef 已在身份区提前声明，供刷新同步作废）
   // 连续失败计数：连续 3 次失败后暂停自动保存
   const saveFailCountRef = useRef(0)
   // 最近一次保存错误信息
   const lastSaveErrorRef = useRef<string | null>(null)
   // 保存状态（暴露给 UI 展示）
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error' | 'paused'>('idle')
+
+  /**
+   * 记录一次待保存请求。
+   *
+   * 必须传入“请求产生时”捕获的身份，禁止在此处读取当前身份，
+   * 否则旧会话的延迟回调会被伪装成新会话请求。
+   */
+  const requestAutoSave = useCallback((identity: SaveRequestIdentity | null) => {
+    if (!identity) return
+    saveRequestedRef.current = identity
+  }, [])
 
   /** 组装完整存档快照（从当前所有 React state + 模块级种子变量构建）
    *
@@ -724,13 +917,15 @@ export function useGame(initialSetup?: StartSetup) {
   // 提交后统一保存：在 React 状态提交后组装完整快照并写入
   // - 一次渲染提交只进行一次保存，同一动作的多个状态更新自然合并
   // - 所有状态均为最新提交值，不从旧闭包读取
+  // - 请求必须携带产生时的世界会话身份，写入前二次校验
   // - 连续失败 3 次后进入暂停状态，不再自动重试，保留待保存标记供手动重试
   useEffect(() => {
     // 门 1：是否有保存请求
-    if (!saveRequestedRef.current) return
+    const request = saveRequestedRef.current
+    if (!request) return
     // 门 2：自动保存是否已启用（生命周期门控）
     if (!autoSaveEnabledRef.current) {
-      saveRequestedRef.current = false
+      saveRequestedRef.current = null
       return
     }
     // 门 3：自动保存是否因连续失败而暂停
@@ -739,21 +934,31 @@ export function useGame(initialSetup?: StartSetup) {
     if (saveFailCountRef.current >= 3) {
       return
     }
+    // 门 4：请求身份必须仍是当前有效身份；不一致直接丢弃，不计作保存失败
+    if (!isSameSaveIdentity(request, currentIdentityRef.current)) {
+      saveRequestedRef.current = null
+      return
+    }
 
-    saveRequestedRef.current = false
+    saveRequestedRef.current = null
 
     const snapshot = snapshotBuilderRef.current()
-    const result = writeSave(snapshot)
+    // 门 5：实际调用写入接口前再次核对身份与 runId
+    if (
+      !isSameSaveIdentity(request, currentIdentityRef.current) ||
+      snapshot.runId !== request.runId
+    ) {
+      return
+    }
+    const result = writeWorldSave(request.worldId, snapshot)
 
     if (result.status === 'error') {
       saveFailCountRef.current++
       lastSaveErrorRef.current = result.error
       if (saveFailCountRef.current >= 3) {
         setSaveStatus('paused')
-        // 进入暂停状态后，恢复待保存标记
-        // 后续游戏操作不再触发自动写入（由门 3 拦截），
-        // 但标记表明有待保存的变更，手动重试时将基于最新快照保存
-        saveRequestedRef.current = true
+        // 进入暂停状态后，恢复待保存标记（沿用原请求身份）
+        saveRequestedRef.current = request
       } else {
         setSaveStatus('error')
       }
@@ -770,16 +975,24 @@ export function useGame(initialSetup?: StartSetup) {
    *  返回本次保存结果供 UI 展示。
    */
   const retrySave = useCallback((): { status: 'success' | 'error'; error?: string } => {
-    if (!autoSaveEnabledRef.current) {
+    const identity = currentIdentityRef.current
+    if (!autoSaveEnabledRef.current || !identity) {
       return { status: 'error', error: '当前状态不允许保存' }
     }
     // 清零失败计数，解除暂停
     saveFailCountRef.current = 0
     // 清除待保存标记（本次手动保存就是最新的）
-    saveRequestedRef.current = false
+    saveRequestedRef.current = null
     // 使用 snapshotBuilderRef 确保读取最新状态（不依赖闭包）
     const snapshot = snapshotBuilderRef.current()
-    const result = writeSave(snapshot)
+    // 写入前二次校验身份与 runId
+    if (
+      !isSameSaveIdentity(identity, currentIdentityRef.current) ||
+      snapshot.runId !== identity.runId
+    ) {
+      return { status: 'error', error: '当前世界会话已失效，已丢弃本次保存' }
+    }
+    const result = writeWorldSave(identity.worldId, snapshot)
     if (result.status === 'error') {
       saveFailCountRef.current = 1
       lastSaveErrorRef.current = result.error
@@ -791,14 +1004,109 @@ export function useGame(initialSetup?: StartSetup) {
     return { status: 'success' }
   }, [])
 
-  // 启动恢复成功时启用自动保存
-  // 仅在首次挂载后执行一次：如果是恢复存档，则自动保存从一开始就是启用状态
+  // 启动解析变化时重建运行时身份：
+  // - 首次挂载：身份与运行态已由 useState 初始化，不重复建立（兼容 StrictMode 二次 effect）；
+  // - 每次 refresh 后（bootInit 对象变化）：无论 worldId 是否相同，都必须使用全新 sessionId；
+  // - restored（W1-D3-B2）：完整应用存档生命周期状态；
+  // - new_game（W1-D4）：世界切换后必须完整重置为“目标世界自己的新局”，不得残留旧世界运行态；
+  // - 非正常启动：保持无有效身份；
+  // - 刷新期间旧身份已在 refreshWorldBoot 中同步作废，这里只负责建立新身份。
+  const appliedBootRef = useRef<BootInit | null>(null)
+  useEffect(() => {
+    if (appliedBootRef.current === bootInit) return
+    const previous = appliedBootRef.current
+    appliedBootRef.current = bootInit
+
+    // W1-D3-B2：恢复结果完整应用到运行时。
+    // 首次挂载同样执行，以覆盖模块级 ID 种子等非 React 状态；
+    // 重复设置相同引用由 React 自动跳过，不产生额外写入。
+    if (bootInit.bootStatus === 'restored') {
+      const save = bootInit.save
+      logIdSeed = save.logIdSeed
+      eventIdSeed = save.eventIdSeed
+      setState(save.state)
+      setLogs(save.logs)
+      setPendingEvent(save.pendingEvent)
+      setEnding(bootInit.ending)
+      setCurrentChain(bootInit.chainState.chain)
+      setCurrentStepId(bootInit.chainState.stepId)
+      setStepDepth(bootInit.chainState.depth)
+      setRunId(save.runId)
+      setLegacyProfile(bootInit.legacyProfile)
+      settleLockRef.current = false
+      saveFailCountRef.current = 0
+      lastSaveErrorRef.current = null
+      setSaveStatus('idle')
+    }
+
+    // 首次挂载：保留 useState 初始化的身份
+    if (previous === null) {
+      identityInvalidatedRef.current = false
+      return
+    }
+
+    saveRequestedRef.current = null
+    autoSaveEnabledRef.current = false
+
+    // W1-D4：切换到“无人生存档”的世界时，必须完整重建目标世界的新局运行态。
+    // 使用 bootInit 中目标世界自己的 legacyProfile，禁止沿用旧世界的状态、日志、
+    // 事件链、结局、runId 或遗产；自动保存保持关闭，等待目标世界 restart() 后启用。
+    if (bootInit.bootStatus === 'new_game') {
+      const opening = buildNewGameOpening(undefined, bootInit.legacyProfile)
+      logIdSeed = 1
+      eventIdSeed = 1
+      setStartSetup(undefined)
+      setState(opening.state)
+      setLogs(createNewGameLogs(opening))
+      setPendingEvent(createNewGamePendingEvent(opening))
+      setEnding(null)
+      setCurrentChain(null)
+      setCurrentStepId(null)
+      setStepDepth(0)
+      setLegacyProfile(bootInit.legacyProfile)
+      settleLockRef.current = false
+      saveFailCountRef.current = 0
+      lastSaveErrorRef.current = null
+      setSaveStatus('idle')
+    }
+
+    if (
+      bootInit.bootStatus === 'new_game' ||
+      bootInit.bootStatus === 'restored'
+    ) {
+      const nextSessionId = createSessionId()
+      // new_game 必须是目标世界的新局身份，不能沿用旧世界的 runId
+      const nextRunId =
+        bootInit.bootStatus === 'restored'
+          ? bootInit.save.runId
+          : bootInit.bootStatus === 'new_game'
+            ? createRunId()
+            : runIdRef.current
+      if (bootInit.bootStatus === 'new_game') {
+        setRunId(nextRunId)
+      }
+      setWorldId(bootInit.worldId)
+      setSessionId(nextSessionId)
+      currentIdentityRef.current = {
+        worldId: bootInit.worldId,
+        sessionId: nextSessionId,
+        runId: nextRunId,
+      }
+    } else {
+      setWorldId(null)
+      setSessionId(null)
+      currentIdentityRef.current = null
+    }
+    identityInvalidatedRef.current = false
+  }, [bootInit])
+
+  // 恢复成功后启用自动保存（此时身份与校验均已完成；不产生首次保存请求，
+  // 首次恢复本身不写入任何存档）。
   useEffect(() => {
     if (bootInit.bootStatus === 'restored') {
       autoSaveEnabledRef.current = true
     }
-    // bootInit 是 useMemo([])，值不会变化，这里故意只执行一次
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bootInit])
 
   /** 重新开始一局（可更换开局身份与携带卡牌）
    *
@@ -806,11 +1114,37 @@ export function useGame(initialSetup?: StartSetup) {
    */
   const restart = useCallback(
     (setup?: StartSetup): { status: 'started' } | { status: 'save_error'; error: string } => {
+      // W1-D3-B1：任何删除 / 写入 / 运行时状态变更之前先校验会话上下文
+      const guardError = guardDestructiveMutation(lifecycleEpoch)
+      if (guardError) {
+        return { status: 'save_error', error: guardError }
+      }
+
       const nextSetup = setup ?? startSetup
 
-      // 0. 先删除旧存档（新局开始后旧存档不再有效）
+      // W1-D3-A：新人生必须绑定当前世界身份
+      if (!worldId) {
+        return {
+          status: 'save_error',
+          error: '当前没有可用的世界身份，无法开始新人生（W1-D3）',
+        }
+      }
+
+      // W1-D1 过渡门禁：非正常启动状态禁止触发旧存档删除与新局写入
+      if (
+        bootInit.bootStatus !== 'new_game' &&
+        bootInit.bootStatus !== 'restored'
+      ) {
+        return {
+          status: 'save_error',
+          error: '当前启动状态不允许开始新人生（W1-D1 过渡门禁）',
+        }
+      }
+
+      // 0. 作废旧会话待保存请求，并删除当前世界的旧人生存档
       //    删除失败立即中止：不消耗携带卡、不更新任何运行态、不生成新 runId
-      const delResult = deleteSave()
+      saveRequestedRef.current = null
+      const delResult = deleteWorldSave(worldId)
       if (delResult.status === 'error') {
         return { status: 'save_error', error: `删除旧存档失败：${delResult.error}` }
       }
@@ -826,8 +1160,8 @@ export function useGame(initialSetup?: StartSetup) {
       const needConsume = legacyProfile.keptCardIds.length > 0
       if (needConsume) {
         const consumed = { ...legacyProfile, keptCardIds: [] }
-        const saveResult = saveLegacyProfile(consumed)
-        if (!saveResult.ok) {
+        const saveResult = writeWorldLegacy(worldId, consumed)
+        if (saveResult.status === 'error') {
           // 写入失败：不提交新局，不改变 runId，不更新内存遗产档案
           return { status: 'save_error', error: saveResult.error }
         }
@@ -891,24 +1225,41 @@ export function useGame(initialSetup?: StartSetup) {
       setCurrentStepId(null)
       setStepDepth(0)
 
-      // 4. 生成新的 runId 并重置结算锁
-      const newRunId = (() => {
-        if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
-        return `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-      })()
+      // 4. 生成新的 runId 与 sessionId，并立即生效
+      const newRunId = createRunId()
+      const newSessionId = createSessionId()
+      const nextIdentity: SaveRequestIdentity = {
+        worldId,
+        sessionId: newSessionId,
+        runId: newRunId,
+      }
+      // 先让新会话身份立即生效，再允许产生新的自动存档请求
+      currentIdentityRef.current = nextIdentity
+      setSessionId(newSessionId)
       setRunId(newRunId)
       settleLockRef.current = false
 
-      // 5. 启用自动保存并请求首次保存
+      // 5. 启用自动保存并请求首次保存（请求携带新会话身份）
       //    新局数据（初始状态、开局日志、opening popup、新 runId）已全部就绪，
-      //    在本次渲染提交后统一写入存档，确保玩家看到的画面与存档一致。
+      //    在本次渲染提交后统一写入当前世界存档，确保画面与存档一致。
       autoSaveEnabledRef.current = true
       saveFailCountRef.current = 0
-      saveRequestedRef.current = true
+      requestAutoSave(nextIdentity)
+
+      // W1-D3-B1：新人生已建立，推进代次使刷新前 / 上一局的旧闭包全部失效
+      bumpLifecycleEpoch()
 
       return { status: 'started' }
     },
-    [startSetup, legacyProfile],
+    [
+      startSetup,
+      legacyProfile,
+      worldId,
+      requestAutoSave,
+      guardDestructiveMutation,
+      lifecycleEpoch,
+      bumpLifecycleEpoch,
+    ],
   )
 
   /** 从存档异常状态安全进入新局流程
@@ -921,7 +1272,37 @@ export function useGame(initialSetup?: StartSetup) {
   const dismissSaveError = useCallback(():
     | { status: 'ok' }
     | { status: 'error'; error: string } => {
-    const delResult = deleteSave()
+    // W1-D3-B1：删除世界存档前先校验会话上下文
+    const guardError = guardDestructiveMutation(lifecycleEpoch)
+    if (guardError) {
+      return { status: 'error', error: guardError }
+    }
+
+    // W1-D1 过渡门禁：新的启动状态不允许通过该入口删除任何旧存档
+    if (
+      bootInit.bootStatus !== 'new_game' &&
+      bootInit.bootStatus !== 'restored' &&
+      bootInit.bootStatus !== 'corrupted' &&
+      bootInit.bootStatus !== 'incompatible' &&
+      bootInit.bootStatus !== 'read_error' &&
+      bootInit.bootStatus !== 'already_settled'
+    ) {
+      return {
+        status: 'error',
+        error: '当前启动状态不允许删除存档（W1-D1 过渡门禁）',
+      }
+    }
+
+    // W1-D3-A：恢复入口只允许删除当前世界存档，且必须确认世界身份
+    if (!worldId) {
+      return {
+        status: 'error',
+        error: '当前没有可用的世界身份，无法处理存档（W1-D3）',
+      }
+    }
+
+    saveRequestedRef.current = null
+    const delResult = deleteWorldSave(worldId)
     if (delResult.status === 'error') {
       // 删除失败：保留原异常状态和原始存档，不切换 bootStatus
       return { status: 'error', error: delResult.error }
@@ -930,8 +1311,10 @@ export function useGame(initialSetup?: StartSetup) {
     setBootStatus('new_game')
     logIdSeed = 1
     eventIdSeed = 1
+    // W1-D3-B1：错误恢复改变了运行阶段，旧闭包必须失效
+    bumpLifecycleEpoch()
     return { status: 'ok' }
-  }, [])
+  }, [worldId, guardDestructiveMutation, lifecycleEpoch, bumpLifecycleEpoch])
 
   /** 结算本局结局到遗产档案
    * 返回结算结果，供调用方决定是否推进界面。
@@ -945,12 +1328,34 @@ export function useGame(initialSetup?: StartSetup) {
       | { status: 'save_error'; error: string }
       | { status: 'no_ending' }
       | { status: 'in_progress' } => {
+      // W1-D1 过渡门禁：禁止在非正常启动状态下结算并写入旧遗产
+      if (
+        bootInit.bootStatus !== 'new_game' &&
+        bootInit.bootStatus !== 'restored'
+      ) {
+        return {
+          status: 'save_error',
+          error: '当前启动状态不允许结算（W1-D1 过渡门禁）',
+        }
+      }
+
+      // W1-D3-A：结算必须绑定当前世界与有效会话
+      if (
+        !worldId ||
+        !isSameSaveIdentity(requestIdentity, currentIdentityRef.current)
+      ) {
+        return {
+          status: 'save_error',
+          error: '当前世界会话已失效，无法结算（W1-D3）',
+        }
+      }
+
       if (!ending) return { status: 'no_ending' }
       if (settleLockRef.current) return { status: 'in_progress' }
 
       // 关闭自动保存并清除待处理请求：结算期间及结算后都不应再写入本局存档
       autoSaveEnabledRef.current = false
-      saveRequestedRef.current = false
+      saveRequestedRef.current = null
 
       // 立即加锁：同步防重入，不依赖 React state 更新
       settleLockRef.current = true
@@ -970,14 +1375,20 @@ export function useGame(initialSetup?: StartSetup) {
         // 切换为 new_game 允许玩家进入下一局设置界面（收益不会重复发放，由 settleLegacy 幂等保证）
         setEnding(null)
         setBootStatus('new_game')
-        // 清理残留的旧存档（删除失败不影响，靠 settledRunIds 兜底）
-        deleteSave()
+        // 清理当前世界的残留人生存档（删除失败不影响，靠 settledRunIds 兜底）
+        deleteWorldSave(worldId)
+        // 作废当前会话：结束后不接受该会话的任何存档请求
+        currentIdentityRef.current = null
+        setSessionId(null)
+        saveRequestedRef.current = null
+        // W1-D3-B1：结算结束推进代次，旧 restart / dismissSaveError 闭包立即失效
+        bumpLifecycleEpoch()
         return { status: 'already_settled' }
       }
 
-      // 首次结算：尝试持久化
-      const saveResult = saveLegacyProfile(result.profile)
-      if (!saveResult.ok) {
+      // 首次结算：写入当前世界遗产
+      const saveResult = writeWorldLegacy(worldId, result.profile)
+      if (saveResult.status === 'error') {
         // 写入失败：释放锁（允许重试），不更新内存，不关闭弹窗，不切换 bootStatus
         // 自动保存保持关闭（结局状态不变，不需要保存）
         settleLockRef.current = false
@@ -989,16 +1400,31 @@ export function useGame(initialSetup?: StartSetup) {
       setEnding(null)
       setBootStatus('new_game')
 
-      // 遗产结算成功后，删除本局旧存档
+      // 遗产结算成功后，删除当前世界本局存档
       // 删除失败不回滚结算（已完成且已持久化），继续依靠 settledRunIds 防止重复结算
-      const delResult = deleteSave()
+      const delResult = deleteWorldSave(worldId)
       if (delResult.status === 'error') {
-        console.warn('[settle] 旧存档删除失败，已通过 settledRunIds 防止重复结算:', delResult.error)
+        console.warn('[settle] 当前世界存档删除失败，已通过 settledRunIds 防止重复结算:', delResult.error)
       }
+
+      // 作废当前会话并清除其待保存请求
+      currentIdentityRef.current = null
+      setSessionId(null)
+      saveRequestedRef.current = null
+      // W1-D3-B1：结算结束推进代次，旧 restart / dismissSaveError 闭包立即失效
+      bumpLifecycleEpoch()
 
       return { status: 'settled' }
     },
-    [ending, legacyProfile, runId, state],
+    [
+      ending,
+      legacyProfile,
+      runId,
+      state,
+      worldId,
+      requestIdentity,
+      bumpLifecycleEpoch,
+    ],
   )
 
   const log = useCallback(
@@ -1078,7 +1504,7 @@ export function useGame(initialSetup?: StartSetup) {
     if (!state.pendingYearSummary) return
 
     // 请求自动保存：跨越年度修改状态和日志
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const summary = state.pendingYearSummary
     setState({
@@ -1105,7 +1531,7 @@ export function useGame(initialSetup?: StartSetup) {
     if (!state.pendingYearSummary) return
 
     // 请求自动保存：结局状态需要写入存档
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const finalEnding = resolveFinalEnding(state)
     setEnding(finalEnding)
@@ -1120,7 +1546,7 @@ export function useGame(initialSetup?: StartSetup) {
       if (!option) return
 
       // 请求自动保存：事件选择会修改状态、日志并关闭弹窗
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       const maxE = computeMaxEnergy(state)
       const maxS = computeMaxStress(state)
@@ -1355,7 +1781,7 @@ export function useGame(initialSetup?: StartSetup) {
         const parts = effectsToParts(action.effects)
         log(state.day, state.slot, 'info', `${action.label}：${parts}。`)
         // 请求自动保存：请假操作已完成所有校验，即将修改状态
-        saveRequestedRef.current = true
+        requestAutoSave(requestIdentity)
         setState(nextState)
         return
       }
@@ -1371,7 +1797,7 @@ export function useGame(initialSetup?: StartSetup) {
             `你选择${action.label}，结束这一局网文生涯。`,
           )
           // 请求自动保存：主动隐退触发结局，即将修改状态
-          saveRequestedRef.current = true
+          requestAutoSave(requestIdentity)
           setEnding(ending)
         }
         return
@@ -1533,7 +1959,7 @@ export function useGame(initialSetup?: StartSetup) {
       log(state.day, state.slot, 'info', `${action.label}：${logText}。`)
 
       // 请求自动保存：普通行动已完成所有校验，即将修改状态
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
       setState({
         ...nextState,
         pathScores: newPathScores,
@@ -1560,7 +1986,7 @@ export function useGame(initialSetup?: StartSetup) {
       }
 
       // 请求自动保存：发布作品会修改状态和日志
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       const maxE = computeMaxEnergy(state)
       const maxS = computeMaxStress(state)
@@ -1648,7 +2074,7 @@ export function useGame(initialSetup?: StartSetup) {
       if (state.actedThisSlot) return
 
       // 请求自动保存：开新书修改状态和日志
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       const platformId =
         input?.platformId ??
@@ -1690,7 +2116,7 @@ export function useGame(initialSetup?: StartSetup) {
       if (state.actedThisSlot) return
 
       // 请求自动保存：写作策略修改状态和日志
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       const project = getActiveWriterProject()
       if (!project) {
@@ -1842,7 +2268,7 @@ export function useGame(initialSetup?: StartSetup) {
     }
 
     // 请求自动保存：开关水字数模式都会修改状态
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     if (state.waterModeActive) {
       setState({ ...state, waterModeActive: false })
@@ -1871,7 +2297,7 @@ export function useGame(initialSetup?: StartSetup) {
     }
 
     // 请求自动保存：存稿修改状态和日志
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const maxE = computeMaxEnergy(state)
     const maxS = computeMaxStress(state)
@@ -1918,7 +2344,7 @@ export function useGame(initialSetup?: StartSetup) {
     }
 
     // 请求自动保存：使用存稿修改状态和项目进度
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const result = applyWriterAction(
       project,
@@ -1961,7 +2387,7 @@ export function useGame(initialSetup?: StartSetup) {
     if (!project) return
 
     // 请求自动保存：完本修改状态和日志
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const { project: next, log: logText } = completeWriterProject(
       project,
@@ -2003,7 +2429,7 @@ export function useGame(initialSetup?: StartSetup) {
     if (!project) return
 
     // 请求自动保存：太监修改状态和日志
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const { project: next, log: logText, stressDelta } = abandonWriterProject(
       project,
@@ -2057,7 +2483,7 @@ export function useGame(initialSetup?: StartSetup) {
       }
 
       // 请求自动保存：获得灵感修改状态
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       setState({
         ...state,
@@ -2103,7 +2529,7 @@ export function useGame(initialSetup?: StartSetup) {
       if (!result) return
 
       // 请求自动保存：注入灵感修改状态和项目
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       const newInspirations = state.inspirations.filter(
         (i) => i.id !== inspirationId,
@@ -2149,7 +2575,7 @@ export function useGame(initialSetup?: StartSetup) {
       }
 
       // 请求自动保存：致敬梗修改状态和项目
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       const meme = state.unlockedMemes[memeIndex]
       const result = applyMemeHomage(project, meme, state.day)
@@ -2205,7 +2631,7 @@ export function useGame(initialSetup?: StartSetup) {
     }
 
     // 请求自动保存：应急兼职修改状态和日志
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     const maxE = computeMaxEnergy(state)
     const maxS = computeMaxStress(state)
@@ -2286,7 +2712,7 @@ export function useGame(initialSetup?: StartSetup) {
     if (!state.availableEncounter) return
 
     // 请求自动保存：开启奇遇会修改状态、日志和事件链进度
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     // 特质禁用行动检查（subculture 也是兼职体验，被禁用时同样不可触发）
     if (isActionDisabled(state, 'subculture')) {
@@ -2432,7 +2858,7 @@ export function useGame(initialSetup?: StartSetup) {
       if (!step) return
 
       // 请求自动保存：事件链选择会修改状态、日志和事件链进度
-      saveRequestedRef.current = true
+      requestAutoSave(requestIdentity)
 
       // 1. 先授予特质（若 effect.grantTrait 存在）：影响后续 maxEnergy/maxStress
       let newTraits = state.activeTraits
@@ -2619,7 +3045,7 @@ export function useGame(initialSetup?: StartSetup) {
     const next = NEXT_SLOT[state.slot]
 
     // 请求自动保存：本函数所有后续路径都会修改游戏状态
-    saveRequestedRef.current = true
+    requestAutoSave(requestIdentity)
 
     if (next === 'next-day') {
       const newDay = state.day + 1
@@ -3304,6 +3730,16 @@ export function useGame(initialSetup?: StartSetup) {
     runId,
     // 启动状态
     bootStatus,
+    // W1-D3-A 运行时身份（只读，供会话隔离校验与测试）
+    runtimeWorldId: worldId,
+    runtimeSessionId: sessionId,
+    // W1-D1 启动编排结果（供过渡/异常界面展示）
+    worldBoot: 'worldBoot' in bootInit ? bootInit.worldBoot : null,
+    // W1-D2 世界创建（受控 API，不改动启动门禁）
+    worldCreationResult,
+    worldCreationRunning,
+    createWorld,
+    refreshWorldBoot,
     // 自动保存状态
     saveStatus,
     retrySave,
