@@ -7,8 +7,11 @@
 
 import type { GameState, LogEntry, GameEvent } from '../types/game'
 
-/** 当前存档结构版本号，未来数据结构变更时递增 */
-export const SAVE_SCHEMA_VERSION = 1 as const
+/** 四平台存档版本：可通过定向兼容升级，补齐五平台作家生涯档案 */
+export const LEGACY_SAVE_SCHEMA_VERSION = 1 as const
+
+/** 当前五平台存档结构版本号 */
+export const SAVE_SCHEMA_VERSION = 2 as const
 
 /** 游戏版本号（当前项目暂无版本管理，先用固定常量占位） */
 export const GAME_VERSION = '0.1.0' as const

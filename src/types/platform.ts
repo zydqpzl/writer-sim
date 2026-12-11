@@ -1,7 +1,16 @@
 // 网文江湖：平台生态、NPC 同行与排行榜类型定义
 
+/** 全部合法小说平台 ID，也是运行时初始化等平台集合的统一来源 */
+export const NOVEL_PLATFORM_IDS = [
+  'ZHONGDIAN',
+  'KUAIYUE',
+  'SUCHUAN',
+  'LVJIANG',
+  'HEIMAO',
+] as const
+
 /** 小说平台 ID */
-export type NovelPlatformId = 'ZHONGDIAN' | 'KUAIYUE' | 'SUCHUAN' | 'LVJIANG'
+export type NovelPlatformId = (typeof NOVEL_PLATFORM_IDS)[number]
 
 /** 平台变现模式 */
 export type BusinessModel = 'SUBSCRIPTION' | 'FREE_AD' | 'SPONSORSHIP' | 'IP_DRIVEN'

@@ -18,6 +18,7 @@ import {
   WORLD_REGISTRY_SCHEMA_VERSION,
   worldSaveKeys,
   serializeSave,
+  deserializeSave,
   deserializeWorldRegistry,
   runMigration,
   probeRegistry,
@@ -192,7 +193,7 @@ function section(title: string): void {
 
 function makeValidSave(): GameSave {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     gameVersion: '0.1.0',
     savedAt: 1700000000000,
     runId: 'run-migration-001',
@@ -277,6 +278,7 @@ function makeValidSave(): GameSave {
           KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
           SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
           LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+          HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
         },
       },
       housingId: 'dorm',
@@ -321,6 +323,7 @@ function makeValidSave(): GameSave {
             KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
             SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
             LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+          HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
           },
         },
         totalWordCount: 0,
@@ -335,6 +338,15 @@ function makeValidSave(): GameSave {
     logIdSeed: 2,
     eventIdSeed: 1,
   }
+}
+
+/** 保留真实 v1 四平台旧全局存档，覆盖版本升级与 W1-C 的组合路径。 */
+function makeLegacyFourPlatformSave(): GameSave {
+  const save = makeValidSave() as any
+  save.schemaVersion = 1
+  delete save.state.writerCareerProfile.platformCareer.HEIMAO
+  delete save.state.yearStartSnapshot.writerCareerProfile.platformCareer.HEIMAO
+  return save as GameSave
 }
 
 function makeOldLegacyProfile(): LegacyProfile {
@@ -481,8 +493,8 @@ section('S4 双不存在 → empty 内存构造；阶段 A 可写入创建')
   )
   assert(mock.writeCalls === 0 && mock.removeCalls === 0, '空索引构造零写入')
 
-  // 阶段 A：旧存档 + 旧遗产均有效
-  const save = makeValidSave()
+  // 阶段 A：真实 v1 四平台旧存档 + 旧遗产均有效
+  const save = makeLegacyFourPlatformSave()
   const profile = makeOldLegacyProfile()
   mock._setRaw(OLD_SAVE_PRIMARY_KEY, serializeSave(save))
   mock._setRaw(OLD_LEGACY_KEY, JSON.stringify(profile))
@@ -499,6 +511,13 @@ section('S4 双不存在 → empty 内存构造；阶段 A 可写入创建')
   )
   assert(mock._has(targetKeys().primary), '目标存档已写入')
   assert(mock._has(targetKeys().legacy), '目标遗产已写入')
+  const migrated = deserializeSave(mock._getRaw(targetKeys().primary) ?? '')
+  assert(
+    migrated.status === 'valid' &&
+      migrated.data.schemaVersion === 2 &&
+      migrated.data.state.writerCareerProfile.platformCareer.HEIMAO.currentRankId === 'hm_rookie',
+    '旧全局四平台存档迁移为可再次读取的五平台 v2 世界存档',
+  )
 }
 
 // ------------------------------------------------------------------------

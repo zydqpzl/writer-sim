@@ -8,7 +8,10 @@
  */
 
 import type { GameSave, SaveLoadResult } from './saveTypes'
+import { LEGACY_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION } from './saveTypes'
 import { validateGameSave, isSchemaVersionCompatible } from './saveValidator'
+import { createEmptyWriterCareerProfile } from '../engine/careerEngine'
+import type { WriterCareerProfile } from '../types/career'
 
 /** 将存档序列化为 JSON 字符串
  *
@@ -16,6 +19,48 @@ import { validateGameSave, isSchemaVersionCompatible } from './saveValidator'
  */
 export function serializeSave(save: GameSave): string {
   return JSON.stringify(save)
+}
+
+/** 只为缺少 HEIMAO 的旧档案补标准空生涯；已有内容原样保留，交由新版校验判定。 */
+function addHeimaToLegacyProfile(profile: WriterCareerProfile): WriterCareerProfile {
+  if (Object.prototype.hasOwnProperty.call(profile.platformCareer, 'HEIMAO')) {
+    return profile
+  }
+  const emptyCareer = createEmptyWriterCareerProfile().platformCareer.HEIMAO
+  return {
+    ...profile,
+    platformCareer: {
+      ...profile.platformCareer,
+      HEIMAO: { ...emptyCareer },
+    },
+  }
+}
+
+/** v1 → v2：覆盖当前、年度总结起止及年初快照中的作家生涯档案。 */
+function migrateLegacyPlatformSave(save: GameSave): GameSave {
+  const state = save.state
+  const pendingYearSummary = state.pendingYearSummary
+  return {
+    ...save,
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    state: {
+      ...state,
+      writerCareerProfile: addHeimaToLegacyProfile(state.writerCareerProfile),
+      pendingYearSummary: pendingYearSummary === null
+        ? null
+        : {
+            ...pendingYearSummary,
+            startWriterProfile: addHeimaToLegacyProfile(pendingYearSummary.startWriterProfile),
+            endWriterProfile: addHeimaToLegacyProfile(pendingYearSummary.endWriterProfile),
+          },
+      yearStartSnapshot: {
+        ...state.yearStartSnapshot,
+        writerCareerProfile: addHeimaToLegacyProfile(
+          state.yearStartSnapshot.writerCareerProfile,
+        ),
+      },
+    },
+  }
 }
 
 /** 将 JSON 字符串反序列化为存档对象，并进行校验
@@ -79,8 +124,16 @@ export function deserializeSave(raw: string): SaveLoadResult {
     }
   }
 
-  // 第 3 步：对兼容版本执行完整结构校验
-  const validation = validateGameSave(parsed)
+  // 第 3 步：先按读入版本校验，防止损坏的四平台旧档被补全后误放行
+  let candidate = parsed as GameSave
+  let validation = validateGameSave(candidate)
+
+  // 第 4 步：仅合法 v1 执行定向升级；已有 HEIMAO 不覆盖，随后按 v2 再次完整校验
+  if (validation.valid && schemaVersion === LEGACY_SAVE_SCHEMA_VERSION) {
+    candidate = migrateLegacyPlatformSave(candidate)
+    validation = validateGameSave(candidate)
+  }
+
   if (!validation.valid) {
     const msg = validation.errors
       .map((e) => `${e.path}: ${e.message}`)
@@ -92,5 +145,5 @@ export function deserializeSave(raw: string): SaveLoadResult {
     }
   }
 
-  return { status: 'valid', data: parsed as GameSave }
+  return { status: 'valid', data: candidate }
 }

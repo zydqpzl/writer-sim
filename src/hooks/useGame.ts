@@ -71,6 +71,7 @@ import {
 } from '../data/legacy'
 import type { LegacyProfile, StartingIdentity } from '../data/legacy'
 import type { ProfessionType } from '../types/career'
+import { NOVEL_PLATFORM_IDS } from '../types/platform'
 import { WRITER_ACTION_BY_ID } from '../data/writer'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
 import {
@@ -3114,15 +3115,12 @@ export function useGame(initialSetup?: StartSetup) {
       let careerSavingsDelta = 0
       let careerFansDelta = 0
       let careerStressDelta = 0
-      const platformCareerDelta: Record<
+      const platformCareerDelta = Object.fromEntries(
+        NOVEL_PLATFORM_IDS.map((platformId) => [platformId, { revenue: 0, fans: 0 }]),
+      ) as Record<
         import('../types/platform').NovelPlatformId,
         { revenue: number; fans: number }
-      > = {
-        ZHONGDIAN: { revenue: 0, fans: 0 },
-        KUAIYUE: { revenue: 0, fans: 0 },
-        SUCHUAN: { revenue: 0, fans: 0 },
-        LVJIANG: { revenue: 0, fans: 0 },
-      }
+      >
       if (state.careerProjects.length > 0) {
         const ticked: typeof state.careerProjects = []
         for (const project of state.careerProjects) {
@@ -3263,8 +3261,7 @@ export function useGame(initialSetup?: StartSetup) {
 
       // 更新各平台作家等级（跨作品累计）
       const nextPlatformCareer = { ...state.writerCareerProfile.platformCareer }
-      const platformIds: import('../types/platform').NovelPlatformId[] = ['ZHONGDIAN', 'KUAIYUE', 'SUCHUAN', 'LVJIANG']
-      for (const platformId of platformIds) {
+      for (const platformId of NOVEL_PLATFORM_IDS) {
         const prev = nextPlatformCareer[platformId]
         const nextRevenue = prev.totalRevenue + platformCareerDelta[platformId].revenue
         const nextFans = prev.totalFans + platformCareerDelta[platformId].fans

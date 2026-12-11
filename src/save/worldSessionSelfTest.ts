@@ -144,13 +144,14 @@ function makeWriterProfile() {
       KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
       SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
       LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+      HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
     },
   }
 }
 
 function makeValidSave(runId: string): GameSave {
   const save = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     gameVersion: '0.1.0',
     savedAt: 1700000000000,
     runId,

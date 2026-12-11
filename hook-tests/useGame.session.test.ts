@@ -63,6 +63,19 @@ const {
   OPEN_PLATFORM_LIST,
   isPlatformOpen,
 } = await import('../src/data/platforms')
+const {
+  createWriterProject,
+  applyWriterAction,
+  dailyTickWriter,
+} = await import('../src/engine/careerEngine')
+const {
+  generateInitialNpcs,
+  simulatePlatformDaily,
+} = await import('../src/engine/platformEngine')
+const { WRITER_ACTION_BY_ID } = await import('../src/data/writer')
+const { ACTIONS } = await import('../src/data/gameData')
+const { validateGameSave } = await import('../src/save/saveValidator')
+const { SAVE_SCHEMA_VERSION, LEGACY_SAVE_SCHEMA_VERSION } = await import('../src/save/saveTypes')
 
 // ---------------------------------------------------------------------------
 // 断言
@@ -1182,36 +1195,38 @@ section('R12 上一轮结算后的旧 restart 回调被代次拒绝')
 }
 
 // ---------------------------------------------------------------------------
-// 13. P1 平台注册表、开放列表与新书准入
+// 13. P2 五平台注册、四平台开放、封存与版本兼容
 // ---------------------------------------------------------------------------
-section('P1 平台注册表、开放列表与新书准入')
+section('P2 五平台注册、四平台开放、封存与版本兼容')
 {
-  const expectedIds = ['ZHONGDIAN', 'KUAIYUE', 'SUCHUAN', 'LVJIANG']
-  const expectedNames = ['书盟中文网', '松果小说', '风行中文网', '南窗文学城']
+  const allIds = ['ZHONGDIAN', 'KUAIYUE', 'SUCHUAN', 'LVJIANG', 'HEIMAO']
+  const openIds = ['ZHONGDIAN', 'KUAIYUE', 'LVJIANG', 'HEIMAO']
+  const openNames = ['书盟中文网', '松果小说', '南窗文学城', '黑猫文库']
 
   assert(
-    Object.keys(PLATFORMS).join(',') === expectedIds.join(','),
-    '全部平台注册表保留四个原 ID 及展示顺序',
+    Object.keys(PLATFORMS).join(',') === allIds.join(','),
+    '全部平台注册表保留五个合法 ID 及既定顺序',
   )
   assert(
-    PLATFORM_LIST.map((p: any) => p.id).join(',') === expectedIds.join(','),
+    PLATFORM_LIST.map((p: any) => p.id).join(',') === allIds.join(','),
     '完整平台配置列表语义及顺序不变',
   )
   assert(
-    OPEN_PLATFORM_IDS.join(',') === expectedIds.join(','),
-    '开放平台 ID 集合包含四个平台且顺序不变',
+    OPEN_PLATFORM_IDS.join(',') === openIds.join(','),
+    '开放平台 ID 集合为指定四平台且顺序正确',
   )
   assert(
-    OPEN_PLATFORM_LIST.map((p: any) => p.id).join(',') === expectedIds.join(','),
+    OPEN_PLATFORM_LIST.map((p: any) => p.id).join(',') === openIds.join(','),
     '开放平台配置列表与开放 ID 顺序一致',
   )
   assert(
-    OPEN_PLATFORM_LIST.map((p: any) => p.name).join(',') === expectedNames.join(','),
-    '四个平台使用新展示品牌',
+    OPEN_PLATFORM_LIST.map((p: any) => p.name).join(',') === openNames.join(','),
+    '四个开放平台使用正确展示品牌',
   )
-  for (const platformId of expectedIds) {
+  for (const platformId of openIds) {
     assert(isPlatformOpen(platformId), `${platformId} 保持开放`)
   }
+  assert(!isPlatformOpen('SUCHUAN'), '风行保留注册但关闭普通入口')
   assert(!isPlatformOpen('INVALID'), '未注册平台不被判定为开放')
 
   const mountFreshWriter = (): HookHandle => {
@@ -1225,6 +1240,13 @@ section('P1 平台注册表、开放列表与新书准入')
 
   const defaultHook = mountFreshWriter()
   try {
+    const initialCareer = defaultHook.current.state.writerCareerProfile.platformCareer
+    assert(
+      allIds.every((id) =>
+        initialCareer[id]?.currentRankId === PLATFORMS[id].authorRanks[0].id,
+      ),
+      '新建游戏具有完整五平台生涯及合法初始等级',
+    )
     defaultHook.call((hook) => hook.startWriterProject())
     const projects = defaultHook.current.state.careerProjects
     assert(
@@ -1235,7 +1257,7 @@ section('P1 平台注册表、开放列表与新书准入')
     defaultHook.unmount()
   }
 
-  for (const platformId of expectedIds) {
+  for (const platformId of openIds) {
     const h = mountFreshWriter()
     try {
       h.call((hook) => hook.startWriterProject({ platformId }))
@@ -1268,6 +1290,220 @@ section('P1 平台注册表、开放列表与新书准入')
     )
   } finally {
     rejectedHook.unmount()
+  }
+
+  const sealedHook = mountFreshWriter()
+  try {
+    const stateBefore = sealedHook.current.state
+    const logsBefore = sealedHook.current.logs
+    const storageBefore = storageDump()
+    sealedHook.call((hook) => hook.startWriterProject({ platformId: 'SUCHUAN' }))
+    assert(sealedHook.current.state === stateBefore, '风行新书被拒绝时状态引用不变')
+    assert(sealedHook.current.logs === logsBefore, '风行新书被拒绝时日志不变')
+    assert(sameStorage(storageBefore, storageDump()), '风行新书被拒绝时存档零写入')
+    assert(
+      sealedHook.current.state.careerProjects.length === 0 &&
+        sealedHook.current.state.actedThisSlot === false,
+      '风行新书被拒绝时不创建作品且不消耗行动',
+    )
+  } finally {
+    sealedHook.unmount()
+  }
+
+  const blackProject = createWriterProject({
+    day: 1,
+    platformId: 'HEIMAO',
+    rng: () => 0.5,
+  })
+  const blackAction = applyWriterAction(
+    blackProject,
+    WRITER_ACTION_BY_ID.writer_setup,
+    1,
+    PLATFORMS.HEIMAO,
+    () => 0.5,
+  )
+  assert(
+    blackAction.logs.some((text: string) =>
+      text.startsWith('本章说：') && !text.includes('undefined'),
+    ),
+    '黑猫通用写作动作可生成合法平台本章说',
+  )
+  const blackTick = dailyTickWriter(
+    blackAction.project,
+    2,
+    PLATFORMS.HEIMAO,
+    undefined,
+    () => 0.5,
+  )
+  assert(
+    Number.isFinite(blackTick.project.stats.totalRevenue) &&
+      Number.isFinite(blackTick.project.stats.totalFansGained) &&
+      Number.isFinite(blackTick.playerDelta.savings ?? 0),
+    '黑猫作品可完成通用每日收益与粉丝结算',
+  )
+
+  const initialNpcs = generateInitialNpcs(1, () => 0.5)
+  assert(
+    allIds.every((id) => initialNpcs.filter((npc: any) => npc.platformId === id).length === 1),
+    'NPC 初始化覆盖全部五个平台',
+  )
+  const ecosystem = simulatePlatformDaily(initialNpcs, undefined, [], [], 2, () => 0.5)
+  assert(
+    ecosystem.updatedNpcs.some((npc: any) => npc.platformId === 'HEIMAO') &&
+      ecosystem.updatedLeaderboards.some((board: any) => board.platformId === 'HEIMAO'),
+    '无玩家创作时黑猫 NPC 与榜单仍正常生成',
+  )
+  assert(
+    ecosystem.updatedLeaderboards.some((board: any) => board.platformId === 'SUCHUAN'),
+    '风行封存后仍保留基础 NPC 生态及榜单模拟',
+  )
+  const ecosystemSave = loadWorldSave(WID_A)
+  assert(ecosystemSave.status === 'valid', '生态校验使用有效当前世界存档')
+  if (ecosystemSave.status === 'valid') {
+    const candidate = {
+      ...ecosystemSave.data,
+      state: {
+        ...ecosystemSave.data.state,
+        platformEcosystem: {
+          npcs: ecosystem.updatedNpcs,
+          leaderboards: ecosystem.updatedLeaderboards,
+          rumors: ecosystem.rumors,
+          interactions: ecosystem.interactions,
+          memeTrends: ecosystem.memeTrends,
+        },
+      },
+    }
+    assert(validateGameSave(candidate).valid, '五平台 NPC、榜单及生态产物通过现有存档校验')
+  }
+
+  const advanceOneSlot = (h: HookHandle): void => {
+    if (!h.current.state.actedThisSlot) {
+      h.call((hook) => hook.chooseAction(ACTIONS.find((action) => action.type === 'rest')!))
+    }
+    h.call((hook) => hook.advance())
+  }
+
+  const blackHook = mountFreshWriter()
+  try {
+    blackHook.call((hook) => hook.startWriterProject({ platformId: 'HEIMAO' }))
+    advanceOneSlot(blackHook)
+    advanceOneSlot(blackHook)
+    advanceOneSlot(blackHook)
+    const project = blackHook.current.state.careerProjects[0]
+    assert(
+      blackHook.current.state.day === 2 &&
+        project?.platformId === 'HEIMAO' &&
+        Number.isFinite(blackHook.current.state.writerCareerProfile.platformCareer.HEIMAO.totalRevenue),
+      'Hook 跨日结算保留黑猫作品并累计平台生涯',
+    )
+    assert(
+      blackHook.current.state.platformEcosystem.leaderboards.some(
+        (board: any) => board.platformId === 'HEIMAO',
+      ),
+      'Hook 每日生态包含黑猫榜单',
+    )
+  } finally {
+    blackHook.unmount()
+  }
+
+  const suHook = mountFreshWriter()
+  try {
+    const currentSave = loadWorldSave(WID_A)
+    assert(currentSave.status === 'valid', '风行历史作品测试取得当前存档')
+    if (currentSave.status === 'valid') {
+      const suProject = createWriterProject({
+        day: currentSave.data.state.day,
+        platformId: 'SUCHUAN',
+        rng: () => 0.5,
+        state: currentSave.data.state,
+        authorProfile: currentSave.data.state.authorProfile,
+      })
+      const historicalSave = {
+        ...currentSave.data,
+        state: {
+          ...currentSave.data.state,
+          careerProjects: [suProject],
+          actedThisSlot: false,
+        },
+      }
+      assert(
+        writeWorldSave(WID_A, historicalSave).status === 'success',
+        '风行历史作品通过正常世界存储写入',
+      )
+      suHook.call((hook) => hook.refreshWorldBoot())
+      assert(
+        suHook.current.bootStatus === 'restored' &&
+          suHook.current.state.careerProjects[0]?.platformId === 'SUCHUAN',
+        '封存后旧风行作品恢复且不丢失',
+      )
+      const beforeWords = suHook.current.state.careerProjects[0].wordCount
+      suHook.call((hook) => hook.applyWriterStrategy('writer_setup'))
+      assert(
+        suHook.current.state.careerProjects[0].wordCount > beforeWords,
+        '旧风行作品可以继续执行经营更新策略',
+      )
+      advanceOneSlot(suHook)
+      advanceOneSlot(suHook)
+      advanceOneSlot(suHook)
+      const settled = suHook.current.state.careerProjects[0]
+      assert(
+        suHook.current.state.day === 2 &&
+          settled.platformId === 'SUCHUAN' &&
+          Number.isFinite(settled.stats.totalRevenue) &&
+          Number.isFinite(
+            suHook.current.state.writerCareerProfile.platformCareer.SUCHUAN.totalRevenue,
+          ),
+        '旧风行作品继续完成每日收益与平台生涯结算',
+      )
+      suHook.call((hook) => hook.completeActiveWriterProject())
+      assert(
+        suHook.current.state.careerProjects[0].stage === 'COMPLETED',
+        '旧风行作品仍可正常完结',
+      )
+    }
+  } finally {
+    suHook.unmount()
+  }
+
+  const legacyHook = mountFreshWriter()
+  try {
+    const currentSave = loadWorldSave(WID_A)
+    assert(currentSave.status === 'valid', '多世界旧档兼容测试取得当前存档')
+    if (currentSave.status === 'valid') {
+      const legacy = JSON.parse(JSON.stringify(currentSave.data))
+      legacy.schemaVersion = LEGACY_SAVE_SCHEMA_VERSION
+      const profiles = [
+        legacy.state.writerCareerProfile,
+        legacy.state.yearStartSnapshot.writerCareerProfile,
+      ]
+      if (legacy.state.pendingYearSummary) {
+        profiles.push(
+          legacy.state.pendingYearSummary.startWriterProfile,
+          legacy.state.pendingYearSummary.endWriterProfile,
+        )
+      }
+      for (const profile of profiles) delete profile.platformCareer.HEIMAO
+      assert(
+        writeWorldSave(WID_A, legacy).status === 'success',
+        '真实 v1 四平台数据通过正常世界存储准备',
+      )
+      legacyHook.call((hook) => hook.refreshWorldBoot())
+      assert(
+        legacyHook.current.bootStatus === 'restored' &&
+          Object.keys(legacyHook.current.state.writerCareerProfile.platformCareer).length === 5,
+        '已有多世界 v1 存档恢复为完整五平台运行态',
+      )
+      legacyHook.call((hook) => hook.startWriterProject({ platformId: 'HEIMAO' }))
+      const saved = loadWorldSave(WID_A)
+      assert(
+        saved.status === 'valid' &&
+          saved.data.schemaVersion === SAVE_SCHEMA_VERSION &&
+          saved.data.state.careerProjects[0]?.platformId === 'HEIMAO',
+        '旧档恢复后的黑猫新作通过自动保存写为 v2 并可再次加载',
+      )
+    }
+  } finally {
+    legacyHook.unmount()
   }
 }
 

@@ -40,6 +40,7 @@ import { GIMMICK_BY_ID } from '../data/gimmicks'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
 import { PLATFORMS, getPlatformAuthorRank } from '../data/platforms'
 import { computeAlgorithmMatchScore } from './platformEngine'
+import { NOVEL_PLATFORM_IDS } from '../types/platform'
 import type { NovelPlatform, NovelPlatformId } from '../types/platform'
 import { GROWTH_CURVE_BY_ID } from '../data/growthCurves'
 import { NOVEL_STYLE_TRAITS, NOVEL_STYLE_TRAIT_BY_ID } from '../data/novelStyleTraits'
@@ -107,7 +108,7 @@ export function createEmptyWriterCareerProfile(): WriterCareerProfile {
     import('../types/platform').NovelPlatformId,
     { totalRevenue: number; totalFans: number; currentRankId: string }
   >
-  for (const platformId of ['ZHONGDIAN', 'KUAIYUE', 'SUCHUAN', 'LVJIANG'] as const) {
+  for (const platformId of NOVEL_PLATFORM_IDS) {
     platformCareer[platformId] = {
       totalRevenue: 0,
       totalFans: 0,
@@ -1315,6 +1316,22 @@ const PLATFORM_COMMENTS: Record<NovelPlatformId, Record<string, string[]>> = {
     meme: [
       '南窗评论区已经开始写同人梗了。',
       '这梗在南窗能养活一堆二创太太。',
+    ],
+  },
+  HEIMAO: {
+    positive: [
+      '这设定考据很扎实，老书虫表示看得下去。',
+      '黑猫还能读到这种冷门题材，先收藏了。',
+      '讨论区终于不是只追热点了，这章值得细聊。',
+    ],
+    negative: [
+      '节奏有点拖，社区里恐怕很难留住新读者。',
+      '商业化不是问题，关键是这章没把设定讲好。',
+      '小众不等于晦涩，作者还是得把故事说明白。',
+    ],
+    meme: [
+      '这个怪谈梗已经有人在讨论区考据出处了。',
+      '黑色幽默这段有点意思，像早期论坛老帖的味道。',
     ],
   },
 }

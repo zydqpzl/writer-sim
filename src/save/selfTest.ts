@@ -27,6 +27,7 @@ import {
 import type { GameSave } from './saveTypes'
 import {
   SAVE_SCHEMA_VERSION,
+  LEGACY_SAVE_SCHEMA_VERSION,
   GAME_VERSION,
   SAVE_KEY_PRIMARY,
   SAVE_KEY_TEMP,
@@ -40,6 +41,7 @@ import type { Ending, EndingTag } from '../types/game'
 import type { AuthorMeme } from '../types/career'
 import { EVENT_CHAINS } from '../data/eventChains'
 import { ENDING_BY_ID } from '../data/endings'
+import { createEmptyWriterCareerProfile } from '../engine/careerEngine'
 
 // ========================================================================
 // 测试数据：构造一个符合真实类型的最小合法存档
@@ -132,6 +134,7 @@ function makeValidSave(): GameSave {
           KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
           SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
           LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+          HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
         },
       },
       housingId: 'dorm',
@@ -176,6 +179,7 @@ function makeValidSave(): GameSave {
             KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
             SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
             LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+          HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
           },
         },
         totalWordCount: 0,
@@ -194,6 +198,59 @@ function makeValidSave(): GameSave {
     logIdSeed: 2,
     eventIdSeed: 1,
   }
+}
+
+/** 真实 v1 四平台夹具：不得用 v2 五平台数据替代旧档兼容测试。 */
+function makeLegacyFourPlatformSave(): any {
+  const save = makeValidSave() as any
+  save.schemaVersion = LEGACY_SAVE_SCHEMA_VERSION
+  const current = save.state.writerCareerProfile
+  const yearStart = save.state.yearStartSnapshot.writerCareerProfile
+  delete current.platformCareer.HEIMAO
+  delete yearStart.platformCareer.HEIMAO
+
+  current.platformCareer.ZHONGDIAN = {
+    totalRevenue: 123,
+    totalFans: 7,
+    currentRankId: 'zhongdian_lv2',
+  }
+  yearStart.platformCareer.KUAIYUE = {
+    totalRevenue: 234,
+    totalFans: 8,
+    currentRankId: 'kuaiyue_lv2',
+  }
+
+  const startWriterProfile = JSON.parse(JSON.stringify(current))
+  const endWriterProfile = JSON.parse(JSON.stringify(yearStart))
+  startWriterProfile.platformCareer.SUCHUAN = {
+    totalRevenue: 345,
+    totalFans: 9,
+    currentRankId: 'suchuan_lv2',
+  }
+  endWriterProfile.platformCareer.LVJIANG = {
+    totalRevenue: 456,
+    totalFans: 10,
+    currentRankId: 'lvjiang_lv2',
+  }
+  save.state.pendingYearSummary = {
+    year: 1,
+    startDay: 1,
+    endDay: 60,
+    startStats: { ...save.state.stats },
+    endStats: { ...save.state.stats },
+    startWriterProfile,
+    endWriterProfile,
+    stats: {
+      wordCountDelta: 0,
+      revenueDelta: 0,
+      fansDelta: 0,
+      completedBooks: 0,
+      abandonedBooks: 0,
+    },
+    majorEvents: [],
+    nextYearForecast: '旧版年度总结',
+  }
+  return save
 }
 
 // ========================================================================
@@ -404,6 +461,7 @@ console.log('\n6. 序列化往返')
 console.log('\n7. 版本兼容检查')
 {
   assert(isSchemaVersionCompatible(SAVE_SCHEMA_VERSION), '当前版本应兼容')
+  assert(isSchemaVersionCompatible(LEGACY_SAVE_SCHEMA_VERSION), '四平台旧版本应兼容升级')
   assert(!isSchemaVersionCompatible(0), '版本 0 应不兼容')
   assert(!isSchemaVersionCompatible(999), '版本 999 应不兼容')
 }
@@ -1709,6 +1767,115 @@ console.log('\n场景 27：schemaVersion 边界值测试')
   const save = makeValidSave()
   const res = deserializeSave(serializeSave(save))
   assert(res.status === 'valid', '合法兼容版本应通过校验')
+}
+
+// ------------------------------------------------------------------------
+// P2：v1 四平台存档定向升级到 v2 五平台存档
+// ------------------------------------------------------------------------
+console.log('\nP2：四平台旧档兼容、严格异常识别与重新保存')
+{
+  const legacy = makeLegacyFourPlatformSave()
+  const legacyRaw = serializeSave(legacy)
+  const legacyProfiles = [
+    legacy.state.writerCareerProfile,
+    legacy.state.yearStartSnapshot.writerCareerProfile,
+    legacy.state.pendingYearSummary.startWriterProfile,
+    legacy.state.pendingYearSummary.endWriterProfile,
+  ]
+  const result = deserializeSave(legacyRaw)
+  assert(result.status === 'valid', '合法 v1 四平台存档可以恢复')
+  if (result.status === 'valid') {
+    assert(result.data.schemaVersion === SAVE_SCHEMA_VERSION, '恢复后升级为当前 v2 存档')
+    const migratedProfiles = [
+      result.data.state.writerCareerProfile,
+      result.data.state.yearStartSnapshot.writerCareerProfile,
+      result.data.state.pendingYearSummary!.startWriterProfile,
+      result.data.state.pendingYearSummary!.endWriterProfile,
+    ]
+    const emptyHeima = createEmptyWriterCareerProfile().platformCareer.HEIMAO
+    assert(
+      migratedProfiles.every((profile) =>
+        JSON.stringify(profile.platformCareer.HEIMAO) === JSON.stringify(emptyHeima),
+      ),
+      '当前、年初及年度总结起止档案均补标准黑猫空生涯',
+    )
+    const oldIds = ['ZHONGDIAN', 'KUAIYUE', 'SUCHUAN', 'LVJIANG'] as const
+    assert(
+      migratedProfiles.every((profile, index) =>
+        oldIds.every((id) =>
+          JSON.stringify(profile.platformCareer[id]) ===
+          JSON.stringify(legacyProfiles[index].platformCareer[id]),
+        ),
+      ),
+      '四处旧档的全部原平台生涯数据均不覆盖、不重置',
+    )
+    assert(
+      migratedProfiles[0].platformCareer.SUCHUAN.totalRevenue === 0 &&
+        migratedProfiles[2].platformCareer.SUCHUAN.totalRevenue === 345,
+      '含风行历史生涯的旧存档保持有效及原值',
+    )
+
+    clearStorage()
+    const writeResult = writeSave(result.data)
+    const loaded = loadSave()
+    assert(writeResult.status === 'success', '兼容后的 v2 存档可以正常写入')
+    assert(
+      loaded.status === 'valid' && loaded.data.schemaVersion === SAVE_SCHEMA_VERSION,
+      '兼容后的存档可以再次加载且无需重复补全',
+    )
+  }
+  assert(legacy.schemaVersion === LEGACY_SAVE_SCHEMA_VERSION, '兼容处理不修改输入旧档版本')
+  assert(
+    !Object.prototype.hasOwnProperty.call(legacy.state.writerCareerProfile.platformCareer, 'HEIMAO'),
+    '兼容处理不向输入旧档对象写入黑猫数据',
+  )
+}
+
+{
+  const legacy = makeLegacyFourPlatformSave()
+  legacy.state.writerCareerProfile.platformCareer.HEIMAO = {
+    totalRevenue: '非法',
+    totalFans: 0,
+    currentRankId: 'hm_rookie',
+  }
+  const result = deserializeSave(serializeSave(legacy))
+  assert(result.status === 'corrupted', '旧档已有非法 HEIMAO 不得被空档替换或放行')
+}
+
+{
+  const missingCurrent = makeValidSave() as any
+  delete missingCurrent.state.writerCareerProfile.platformCareer.HEIMAO
+  assert(
+    deserializeSave(serializeSave(missingCurrent)).status === 'corrupted',
+    'v2 当前档案缺少 HEIMAO 仍严格判为损坏',
+  )
+
+  const missingSnapshot = makeValidSave() as any
+  delete missingSnapshot.state.yearStartSnapshot.writerCareerProfile.platformCareer.HEIMAO
+  assert(
+    deserializeSave(serializeSave(missingSnapshot)).status === 'corrupted',
+    'v2 年初历史档案缺少 HEIMAO 仍严格判为损坏',
+  )
+}
+
+{
+  const legacy = makeLegacyFourPlatformSave()
+  delete legacy.state.writerCareerProfile.platformCareer.SUCHUAN
+  assert(
+    deserializeSave(serializeSave(legacy)).status === 'corrupted',
+    '旧档缺少其他原有必需平台不得借兼容放行',
+  )
+}
+
+{
+  clearStorage()
+  const legacy = makeLegacyFourPlatformSave()
+  mockLs._setRaw(SAVE_KEY_TEMP, serializeSave(legacy))
+  const restored = loadSave()
+  assert(
+    restored.status === 'valid' && restored.data.schemaVersion === SAVE_SCHEMA_VERSION,
+    '临时备份中的合法四平台旧档同样可以恢复升级',
+  )
 }
 
 // ------------------------------------------------------------------------

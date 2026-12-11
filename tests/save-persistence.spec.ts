@@ -66,6 +66,12 @@ interface GameSave {
       stress: number
     }
     activeTraits: StatusTrait[]
+    careerProjects: Array<{
+      professionType: string
+      title: string
+      stage: string
+      platformId?: string
+    }>
   }
   logs: Array<{ text: string; day?: number; slot?: string }>
 }
@@ -199,7 +205,7 @@ test('新局 → 休息 → 当前世界存档更新 → 刷新后恢复完整�
   }, 15000)
 
   // 基线断言：初始状态的基本特征
-  expect(baseline.schemaVersion).toBe(1)
+  expect(baseline.schemaVersion).toBe(2)
   expect(baseline.state.day).toBe(1)
   expect(baseline.state.slot).toBe('morning')
   expect(baseline.state.actedThisSlot).toBe(false)
@@ -441,10 +447,10 @@ test('冷启动：已有当前世界存档自动恢复完整状态，不覆盖�
 })
 
 // ============================================================================
-// P1：平台品牌、普通浏览、正式/调试新书入口与默认选择
+// P2：4+1 平台浏览、新书入口、黑猫创建与风行旧作恢复
 // ============================================================================
-test('P1：四个开放平台在浏览及新书入口可用，默认平台保持不变', async ({ page }) => {
-  const expectedNames = ['书盟中文网', '松果小说', '风行中文网', '南窗文学城']
+test('P2：四个开放平台按序可用，风行不出现在普通及新书入口', async ({ page }) => {
+  const expectedNames = ['书盟中文网', '松果小说', '南窗文学城', '黑猫文库']
 
   await seedWorld(page)
   await page.goto('/')
@@ -456,9 +462,11 @@ test('P1：四个开放平台在浏览及新书入口可用，默认平台保持
   await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
 
   const ecosystemPanel = page.locator('.card').filter({ hasText: '网文江湖' }).first()
+  await expect(ecosystemPanel.locator('header').getByRole('button')).toHaveText(expectedNames)
   for (const name of expectedNames) {
     await expect(ecosystemPanel.getByRole('button', { name, exact: true })).toBeVisible()
   }
+  await expect(ecosystemPanel.getByRole('button', { name: '风行中文网', exact: true })).toHaveCount(0)
 
   const debugToggle = page.getByRole('button', { name: '🛠', exact: true })
   await debugToggle.click()
@@ -468,6 +476,9 @@ test('P1：四个开放平台在浏览及新书入口可用，默认平台保持
       debugPanel.getByRole('button', { name: `在${name}开新书`, exact: true }),
     ).toBeVisible()
   }
+  await expect(
+    debugPanel.getByRole('button', { name: '在风行中文网开新书', exact: true }),
+  ).toHaveCount(0)
   await debugToggle.click()
 
   await page.getByRole('button', { name: /开启全新商业连载/ }).click()
@@ -478,6 +489,9 @@ test('P1：四个开放平台在浏览及新书入口可用，默认平台保持
       writerDialog.getByRole('button', { name: new RegExp(`^${name}\\s`) }),
     ).toBeVisible()
   }
+  await expect(
+    writerDialog.getByRole('button', { name: /^风行中文网\s/ }),
+  ).toHaveCount(0)
   await expect(
     writerDialog.getByRole('button', { name: '在 书盟中文网 开书', exact: true }),
   ).toBeEnabled()
@@ -491,4 +505,65 @@ test('P1：四个开放平台在浏览及新书入口可用，默认平台保持
   const activeProjectDialog = page.getByRole('dialog').filter({ hasText: '写作工坊' })
   await expect(activeProjectDialog.getByText('松果小说', { exact: true })).toBeVisible()
   await expect(activeProjectDialog.getByText('写作策略', { exact: true })).toBeVisible()
+})
+
+test('P2：黑猫可开书，恢复的风行活跃旧作保留工坊且浏览回退书盟', async ({ page }) => {
+  await seedWorld(page)
+  await page.goto('/')
+
+  const careerDialog = page.getByRole('dialog').filter({ hasText: '选择你的自由职业路线' })
+  await careerDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await careerDialog.getByRole('button', { name: '选择此路线' }).click()
+  await careerDialog.waitFor({ state: 'hidden', timeout: 10000 })
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+
+  await page.getByRole('button', { name: /开启全新商业连载/ }).click()
+  const writerDialog = page.getByRole('dialog').filter({ hasText: '新书立项' })
+  await writerDialog.getByRole('button', { name: /^黑猫文库\s/ }).click()
+  await writerDialog.getByRole('button', { name: '在 黑猫文库 开书', exact: true }).click()
+  await writerDialog.waitFor({ state: 'hidden' })
+  await expect(page.getByText(/新书立项：.*（黑猫文库）/)).toBeVisible()
+
+  const heimaoSave = await waitForSave(page, (save) =>
+    save.state.careerProjects.some(
+      (project) => project.professionType === 'WRITER' && project.platformId === 'HEIMAO',
+    ),
+  )
+  expect(heimaoSave.schemaVersion).toBe(2)
+
+  await page.evaluate((key) => {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) throw new Error('找不到待恢复的黑猫测试存档')
+    const save = JSON.parse(raw) as GameSave
+    const project = save.state.careerProjects.find(
+      (candidate) => candidate.professionType === 'WRITER' && candidate.platformId === 'HEIMAO',
+    )
+    if (!project) throw new Error('找不到待转换为风行旧作的测试作品')
+    project.platformId = 'SUCHUAN'
+    window.localStorage.setItem(key, JSON.stringify(save))
+  }, SAVE_KEY)
+
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+  await expect(
+    page.getByRole('dialog').filter({ hasText: '选择你的自由职业路线' }),
+  ).toHaveCount(0)
+
+  const ecosystemPanel = page.locator('.card').filter({ hasText: '网文江湖' }).first()
+  await expect(
+    ecosystemPanel.getByRole('button', { name: '书盟中文网', exact: true }),
+  ).toHaveClass(/bg-brand-100/)
+  await expect(
+    ecosystemPanel.getByRole('button', { name: '风行中文网', exact: true }),
+  ).toHaveCount(0)
+
+  await page.getByRole('button', { name: /写作\s*\/\s*更新\s*\/\s*完本/ }).click()
+  const activeProjectDialog = page.getByRole('dialog').filter({ hasText: '写作工坊' })
+  await expect(activeProjectDialog.getByText('风行中文网', { exact: true })).toBeVisible()
+  await expect(activeProjectDialog.getByText('写作策略', { exact: true })).toBeVisible()
+
+  const restoredSave = await readSave(page)
+  expect(restoredSave?.state.careerProjects.some(
+    (project) => project.professionType === 'WRITER' && project.platformId === 'SUCHUAN',
+  )).toBe(true)
 })

@@ -168,7 +168,7 @@ function assertKeyError<T extends { status: string }>(result: T, expected: strin
 
 function makeValidSave(): GameSave {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     gameVersion: '0.1.0',
     savedAt: Date.now(),
     runId: 'run-test-001',
@@ -206,6 +206,7 @@ function makeValidSave(): GameSave {
           KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
           SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
           LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+          HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
         },
       },
       housingId: 'dorm', ownedEquipmentIds: [], activeInsuranceIds: [],
@@ -234,6 +235,7 @@ function makeValidSave(): GameSave {
             KUAIYUE: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
             SUCHUAN: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
             LVJIANG: { totalRevenue: 0, totalFans: 0, currentRankId: 'rookie' },
+          HEIMAO: { totalRevenue: 0, totalFans: 0, currentRankId: 'hm_rookie' },
           },
         },
         totalWordCount: 0,

@@ -13,7 +13,8 @@
  *  - 其他嵌套对象/数组：结构级或宽松校验，避免无必要的业务规则校验
  */
 
-import { SAVE_SCHEMA_VERSION } from './saveTypes'
+import { LEGACY_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION } from './saveTypes'
+import { NOVEL_PLATFORM_IDS } from '../types/platform'
 import type { ActionType, LifePath } from '../types/game'
 import type {
   AuthorEvolutionStage,
@@ -109,12 +110,10 @@ const CARD_GENRES: Record<CardGenre, true> = {
   同人: true,
 }
 
-const NOVEL_PLATFORM_IDS: Record<NovelPlatformId, true> = {
-  ZHONGDIAN: true,
-  KUAIYUE: true,
-  SUCHUAN: true,
-  LVJIANG: true,
-}
+const NOVEL_PLATFORM_ID_SET: ReadonlySet<string> = new Set(NOVEL_PLATFORM_IDS)
+
+/** v1 存档原本必需的四平台生涯；新增平台不得反向放宽其他必需项 */
+const LEGACY_NOVEL_PLATFORM_IDS = NOVEL_PLATFORM_IDS.filter((id) => id !== 'HEIMAO')
 
 const NPC_CREATOR_STYLES: Record<NPCCreatorStyle, true> = {
   SPEED_RUN: true,
@@ -676,7 +675,7 @@ function validatePlatformNpcs(value: unknown, errors: ValidationError[], basePat
     if (typeof npc.style !== 'string' || !Object.prototype.hasOwnProperty.call(NPC_CREATOR_STYLES, npc.style)) {
       errors.push({ path: `${path}.style`, message: 'NPC 风格无效' })
     }
-    if (typeof npc.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, npc.platformId)) {
+    if (typeof npc.platformId !== 'string' || !NOVEL_PLATFORM_ID_SET.has(npc.platformId)) {
       errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
     }
     if (typeof npc.status !== 'string' || !Object.prototype.hasOwnProperty.call(NPC_CREATOR_STATUSES, npc.status)) {
@@ -702,7 +701,7 @@ function validatePlatformLeaderboards(value: unknown, errors: ValidationError[],
       errors.push({ path, message: '榜单必须是对象' })
       continue
     }
-    if (typeof board.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, board.platformId)) {
+    if (typeof board.platformId !== 'string' || !NOVEL_PLATFORM_ID_SET.has(board.platformId)) {
       errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
     }
     if (typeof board.boardType !== 'string' || !Object.prototype.hasOwnProperty.call(BOARD_TYPES, board.boardType)) {
@@ -748,7 +747,7 @@ function validatePlatformRumors(value: unknown, errors: ValidationError[], baseP
       if (typeof rumor[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
     }
     if (!isValidNumber(rumor.day)) errors.push({ path: `${path}.day`, message: '必须是有效数字' })
-    if (typeof rumor.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, rumor.platformId)) {
+    if (typeof rumor.platformId !== 'string' || !NOVEL_PLATFORM_ID_SET.has(rumor.platformId)) {
       errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
     }
     if (typeof rumor.involvesPlayer !== 'boolean') errors.push({ path: `${path}.involvesPlayer`, message: '必须是布尔值' })
@@ -773,7 +772,7 @@ function validatePlatformInteractions(value: unknown, errors: ValidationError[],
       if (typeof interaction[field] !== 'string') errors.push({ path: `${path}.${field}`, message: '必须是字符串' })
     }
     if (!isValidNumber(interaction.day)) errors.push({ path: `${path}.day`, message: '必须是有效数字' })
-    if (typeof interaction.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, interaction.platformId)) {
+    if (typeof interaction.platformId !== 'string' || !NOVEL_PLATFORM_ID_SET.has(interaction.platformId)) {
       errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
     }
     if (typeof interaction.type !== 'string' || !Object.prototype.hasOwnProperty.call(validTypes, interaction.type)) {
@@ -812,7 +811,7 @@ function validatePlatformMemeTrends(value: unknown, errors: ValidationError[], b
     for (const field of ['heat', 'references'] as const) {
       if (!isValidNumber(trend[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
     }
-    if (typeof trend.platformId !== 'string' || !Object.prototype.hasOwnProperty.call(NOVEL_PLATFORM_IDS, trend.platformId)) {
+    if (typeof trend.platformId !== 'string' || !NOVEL_PLATFORM_ID_SET.has(trend.platformId)) {
       errors.push({ path: `${path}.platformId`, message: '平台 ID 无效' })
     }
   }
@@ -939,6 +938,7 @@ function validateWriterCareerProfile(
   value: unknown,
   errors: ValidationError[],
   basePath: string,
+  platformIds: readonly NovelPlatformId[],
 ): void {
   if (!isPlainObject(value)) {
     errors.push({ path: basePath, message: '作家生涯档案必须是对象' })
@@ -969,7 +969,7 @@ function validateWriterCareerProfile(
   if (!isPlainObject(value.platformCareer)) {
     errors.push({ path: `${basePath}.platformCareer`, message: '必须是对象' })
   } else {
-    for (const platformId of Object.keys(NOVEL_PLATFORM_IDS) as NovelPlatformId[]) {
+    for (const platformId of platformIds) {
       const career = value.platformCareer[platformId]
       const path = `${basePath}.platformCareer.${platformId}`
       if (!isPlainObject(career)) {
@@ -998,6 +998,7 @@ function validatePendingYearSummary(
   value: unknown,
   errors: ValidationError[],
   basePath: string,
+  platformIds: readonly NovelPlatformId[],
 ): void {
   if (value === null) return
   if (!isPlainObject(value)) {
@@ -1019,11 +1020,13 @@ function validatePendingYearSummary(
     value.startWriterProfile,
     errors,
     `${basePath}.startWriterProfile`,
+    platformIds,
   )
   validateWriterCareerProfile(
     value.endWriterProfile,
     errors,
     `${basePath}.endWriterProfile`,
+    platformIds,
   )
   if (!isPlainObject(value.stats)) {
     errors.push({ path: `${basePath}.stats`, message: '必须是对象' })
@@ -1072,6 +1075,7 @@ function validateYearStartSnapshot(
   value: unknown,
   errors: ValidationError[],
   basePath: string,
+  platformIds: readonly NovelPlatformId[],
 ): void {
   if (!isPlainObject(value)) {
     errors.push({ path: basePath, message: '年初快照必须是对象' })
@@ -1085,6 +1089,7 @@ function validateYearStartSnapshot(
     value.writerCareerProfile,
     errors,
     `${basePath}.writerCareerProfile`,
+    platformIds,
   )
   if (!isValidNumber(value.totalWordCount)) {
     errors.push({
@@ -1105,6 +1110,7 @@ function validateGameState(
   value: unknown,
   errors: ValidationError[],
   basePath: string,
+  platformIds: readonly NovelPlatformId[],
 ): void {
   if (!isPlainObject(value)) {
     errors.push({ path: basePath, message: 'GameState 必须是对象' })
@@ -1247,6 +1253,7 @@ function validateGameState(
     value.writerCareerProfile,
     errors,
     `${basePath}.writerCareerProfile`,
+    platformIds,
   )
 
   // ---- 待处理年度总结（null 或对象） ----
@@ -1254,6 +1261,7 @@ function validateGameState(
     value.pendingYearSummary,
     errors,
     `${basePath}.pendingYearSummary`,
+    platformIds,
   )
 
   // ---- 年初快照 ----
@@ -1261,6 +1269,7 @@ function validateGameState(
     value.yearStartSnapshot,
     errors,
     `${basePath}.yearStartSnapshot`,
+    platformIds,
   )
 }
 
@@ -1560,8 +1569,11 @@ export function validateGameSave(value: unknown): ValidationResult {
     errors.push({ path: 'runId', message: '必须是非空字符串' })
   }
 
-  // state
-  validateGameState(value.state, errors, 'state')
+  // state：v1 仍按原四平台完整性校验；v2 必须具有五平台生涯
+  const platformIds = value.schemaVersion === LEGACY_SAVE_SCHEMA_VERSION
+    ? LEGACY_NOVEL_PLATFORM_IDS
+    : NOVEL_PLATFORM_IDS
+  validateGameState(value.state, errors, 'state', platformIds)
 
   // logs
   validateLogs(value.logs, errors, 'logs')
@@ -1599,6 +1611,8 @@ export function validateGameSave(value: unknown): ValidationResult {
  *  - 返回 false：版本过高或过低，无法兼容
  */
 export function isSchemaVersionCompatible(schemaVersion: number): boolean {
-  // 当前只支持 v1
-  return schemaVersion === SAVE_SCHEMA_VERSION
+  return (
+    schemaVersion === LEGACY_SAVE_SCHEMA_VERSION ||
+    schemaVersion === SAVE_SCHEMA_VERSION
+  )
 }
