@@ -10,7 +10,7 @@ import type { NovelPlatform, NovelPlatformId } from '../types/platform'
 export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   ZHONGDIAN: {
     id: 'ZHONGDIAN',
-    name: '终点中文',
+    name: '书盟中文网',
     tagline: '老牌长篇商业订阅大站',
     description:
       '网文界的老牌订阅平台，读者付费意愿强，版权价值高。签约门槛极高，大神扎堆，新人想出头必须靠质量和更新量双重硬实力。',
@@ -111,7 +111,7 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   },
   KUAIYUE: {
     id: 'KUAIYUE',
-    name: '快阅小说',
+    name: '松果小说',
     tagline: '算法驱动型免费流量大厂',
     description:
       '免费广告分成模式，流量大但算法极其冷酷。书好不一定有人看，追读、完读率决定生死。适合快速起量、赚快钱，但缺乏长期 IP 价值。',
@@ -212,7 +212,7 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   },
   SUCHUAN: {
     id: 'SUCHUAN',
-    name: '速穿中文',
+    name: '风行中文网',
     tagline: '高频日更与极速首订平台',
     description:
       '以“快节奏、强爽点、日更两万”著称。首订决定生死，生命周期极短，停更一天追读就归零。适合人形码字机快速攒首付，但不适合想沉淀口碑的作者。',
@@ -313,7 +313,7 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   },
   LVJIANG: {
     id: 'LVJIANG',
-    name: '绿江文学',
+    name: '南窗文学城',
     tagline: '高黏性社群与 IP 版权摇篮',
     description:
       '以长情读者和强社群著称，订阅收益一般，但版权改编价值极高。圈子相对封闭，黑粉容易抱团，常因道德细节被举报。适合写高质量群像剧的作者。',
@@ -414,8 +414,24 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   },
 }
 
-/** 平台列表（便于 UI 遍历） */
+/** 全部平台配置列表：保留完整注册表语义，供需要全部平台的消费者使用 */
 export const PLATFORM_LIST = Object.values(PLATFORMS)
+
+/** 玩家可浏览及创建新书的平台 ID，顺序与原平台列表一致 */
+export const OPEN_PLATFORM_IDS: readonly NovelPlatformId[] = [
+  'ZHONGDIAN',
+  'KUAIYUE',
+  'SUCHUAN',
+  'LVJIANG',
+]
+
+/** 玩家开放平台配置列表 */
+export const OPEN_PLATFORM_LIST = OPEN_PLATFORM_IDS.map((id) => PLATFORMS[id])
+
+/** 查询平台是否开放普通浏览及新书创建；不影响已有作品经营与结算 */
+export function isPlatformOpen(platformId: NovelPlatformId): boolean {
+  return OPEN_PLATFORM_IDS.includes(platformId)
+}
 
 /** 根据累计收益与粉丝，计算在某平台的当前作家等级与下一级信息 */
 export function getPlatformAuthorRank(

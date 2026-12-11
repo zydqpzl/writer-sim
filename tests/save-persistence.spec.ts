@@ -439,3 +439,56 @@ test('冷启动：已有当前世界存档自动恢复完整状态，不覆盖�
     await newContext.close()
   }
 })
+
+// ============================================================================
+// P1：平台品牌、普通浏览、正式/调试新书入口与默认选择
+// ============================================================================
+test('P1：四个开放平台在浏览及新书入口可用，默认平台保持不变', async ({ page }) => {
+  const expectedNames = ['书盟中文网', '松果小说', '风行中文网', '南窗文学城']
+
+  await seedWorld(page)
+  await page.goto('/')
+
+  const careerDialog = page.getByRole('dialog').filter({ hasText: '选择你的自由职业路线' })
+  await careerDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await careerDialog.getByRole('button', { name: '选择此路线' }).click()
+  await careerDialog.waitFor({ state: 'hidden', timeout: 10000 })
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+
+  const ecosystemPanel = page.locator('.card').filter({ hasText: '网文江湖' }).first()
+  for (const name of expectedNames) {
+    await expect(ecosystemPanel.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+
+  const debugToggle = page.getByRole('button', { name: '🛠', exact: true })
+  await debugToggle.click()
+  const debugPanel = page.locator('.card').filter({ hasText: '开发调试面板' })
+  for (const name of expectedNames) {
+    await expect(
+      debugPanel.getByRole('button', { name: `在${name}开新书`, exact: true }),
+    ).toBeVisible()
+  }
+  await debugToggle.click()
+
+  await page.getByRole('button', { name: /开启全新商业连载/ }).click()
+  const writerDialog = page.getByRole('dialog').filter({ hasText: '新书立项' })
+  await writerDialog.waitFor({ state: 'visible' })
+  for (const name of expectedNames) {
+    await expect(
+      writerDialog.getByRole('button', { name: new RegExp(`^${name}\\s`) }),
+    ).toBeVisible()
+  }
+  await expect(
+    writerDialog.getByRole('button', { name: '在 书盟中文网 开书', exact: true }),
+  ).toBeEnabled()
+
+  await writerDialog.getByRole('button', { name: /松果小说/ }).click()
+  await writerDialog.getByRole('button', { name: '在 松果小说 开书', exact: true }).click()
+  await writerDialog.waitFor({ state: 'hidden' })
+  await expect(page.getByText(/新书立项：.*（松果小说）/)).toBeVisible()
+
+  await page.getByRole('button', { name: /写作\s*\/\s*更新\s*\/\s*完本/ }).click()
+  const activeProjectDialog = page.getByRole('dialog').filter({ hasText: '写作工坊' })
+  await expect(activeProjectDialog.getByText('松果小说', { exact: true })).toBeVisible()
+  await expect(activeProjectDialog.getByText('写作策略', { exact: true })).toBeVisible()
+})

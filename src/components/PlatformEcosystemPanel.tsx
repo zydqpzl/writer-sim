@@ -1,5 +1,10 @@
-import { useMemo, useState } from 'react'
-import { PLATFORMS } from '../data/platforms'
+import { useState } from 'react'
+import {
+  OPEN_PLATFORM_IDS,
+  OPEN_PLATFORM_LIST,
+  PLATFORMS,
+  isPlatformOpen,
+} from '../data/platforms'
 import type {
   BoardType,
   Leaderboard,
@@ -53,13 +58,12 @@ export default function PlatformEcosystemPanel({
   activeProject,
 }: PlatformEcosystemPanelProps) {
   const [selectedPlatformId, setSelectedPlatformId] = useState(
-    activeProject?.platformId ?? 'ZHONGDIAN',
+    activeProject && isPlatformOpen(activeProject.platformId)
+      ? activeProject.platformId
+      : OPEN_PLATFORM_LIST[0]?.id ?? 'ZHONGDIAN',
   )
 
-  const platformIds = useMemo(
-    () => Object.keys(PLATFORMS) as (keyof typeof PLATFORMS)[],
-    [],
-  )
+  const platformIds = OPEN_PLATFORM_IDS
 
   const selectedPlatform = PLATFORMS[selectedPlatformId]
   const platformNpcs = npcs.filter((n) => n.platformId === selectedPlatformId)

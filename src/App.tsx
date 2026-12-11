@@ -28,7 +28,7 @@ import {
   YEAR_LENGTH,
   getEmergencyAction,
 } from './data/gameData'
-import { PLATFORM_LIST } from './data/platforms'
+import { OPEN_PLATFORM_LIST } from './data/platforms'
 import { useGame } from './hooks/useGame'
 import type { BootBlockReason, BootWarning } from './save/worldBoot'
 import { getWorldMeta, listWorlds, setCurrentWorld } from './save/worldLifecycle'
@@ -741,7 +741,7 @@ export default function App() {
                 ✍️ CareerEngine / 网络作家测试
               </div>
               <div className="flex flex-wrap gap-2">
-                {PLATFORM_LIST.map((platform) => (
+                {OPEN_PLATFORM_LIST.map((platform) => (
                   <button
                     key={platform.id}
                     type="button"
@@ -1035,7 +1035,7 @@ export default function App() {
         isOpen={writerWorkOpen}
         onClose={() => setWriterWorkOpen(false)}
         activeProject={activeProject}
-        platforms={PLATFORM_LIST}
+        platforms={OPEN_PLATFORM_LIST}
         marketTrend={state.marketTrend}
         inspirations={state.inspirations}
         unlockedMemes={state.unlockedMemes}

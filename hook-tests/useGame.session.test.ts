@@ -56,6 +56,13 @@ const {
 const { resetWorldBoot } = await import('../src/save/worldBoot')
 const { ENDINGS } = await import('../src/data/endings')
 const { EVENT_CHAINS } = await import('../src/data/eventChains')
+const {
+  PLATFORMS,
+  PLATFORM_LIST,
+  OPEN_PLATFORM_IDS,
+  OPEN_PLATFORM_LIST,
+  isPlatformOpen,
+} = await import('../src/data/platforms')
 
 // ---------------------------------------------------------------------------
 // 断言
@@ -1171,6 +1178,96 @@ section('R12 上一轮结算后的旧 restart 回调被代次拒绝')
     assert(h.current.runId === runIdBefore, '旧回调未修改当前 runId')
   } finally {
     h.unmount()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 13. P1 平台注册表、开放列表与新书准入
+// ---------------------------------------------------------------------------
+section('P1 平台注册表、开放列表与新书准入')
+{
+  const expectedIds = ['ZHONGDIAN', 'KUAIYUE', 'SUCHUAN', 'LVJIANG']
+  const expectedNames = ['书盟中文网', '松果小说', '风行中文网', '南窗文学城']
+
+  assert(
+    Object.keys(PLATFORMS).join(',') === expectedIds.join(','),
+    '全部平台注册表保留四个原 ID 及展示顺序',
+  )
+  assert(
+    PLATFORM_LIST.map((p: any) => p.id).join(',') === expectedIds.join(','),
+    '完整平台配置列表语义及顺序不变',
+  )
+  assert(
+    OPEN_PLATFORM_IDS.join(',') === expectedIds.join(','),
+    '开放平台 ID 集合包含四个平台且顺序不变',
+  )
+  assert(
+    OPEN_PLATFORM_LIST.map((p: any) => p.id).join(',') === expectedIds.join(','),
+    '开放平台配置列表与开放 ID 顺序一致',
+  )
+  assert(
+    OPEN_PLATFORM_LIST.map((p: any) => p.name).join(',') === expectedNames.join(','),
+    '四个平台使用新展示品牌',
+  )
+  for (const platformId of expectedIds) {
+    assert(isPlatformOpen(platformId), `${platformId} 保持开放`)
+  }
+  assert(!isPlatformOpen('INVALID'), '未注册平台不被判定为开放')
+
+  const mountFreshWriter = (): HookHandle => {
+    resetAll()
+    seedWorld(WID_A)
+    const h = mountHook()
+    const result = h.call((hook) => hook.restart({ profession: 'WRITER' }))
+    assert(result?.status === 'started', 'P1 测试新局启动成功')
+    return h
+  }
+
+  const defaultHook = mountFreshWriter()
+  try {
+    defaultHook.call((hook) => hook.startWriterProject())
+    const projects = defaultHook.current.state.careerProjects
+    assert(
+      projects.length === 1 && projects[0].platformId === 'ZHONGDIAN',
+      '默认新书平台仍为开放列表首项 ZHONGDIAN',
+    )
+  } finally {
+    defaultHook.unmount()
+  }
+
+  for (const platformId of expectedIds) {
+    const h = mountFreshWriter()
+    try {
+      h.call((hook) => hook.startWriterProject({ platformId }))
+      const projects = h.current.state.careerProjects
+      assert(
+        projects.length === 1 && projects[0].platformId === platformId,
+        `${platformId} 新书创建未被准入误拒绝`,
+      )
+      assert(h.current.state.actedThisSlot === true, `${platformId} 创建后正常提交行动状态`)
+    } finally {
+      h.unmount()
+    }
+  }
+
+  const rejectedHook = mountFreshWriter()
+  try {
+    const stateBefore = rejectedHook.current.state
+    const logsBefore = rejectedHook.current.logs
+    const storageBefore = storageDump()
+    rejectedHook.call((hook) =>
+      hook.startWriterProject({ platformId: 'INVALID', draft: { penName: '不应写入' } }),
+    )
+    assert(rejectedHook.current.state === stateBefore, '未开放新书被拒绝时状态引用不变')
+    assert(rejectedHook.current.logs === logsBefore, '未开放新书被拒绝时日志不变')
+    assert(sameStorage(storageBefore, storageDump()), '未开放新书被拒绝时存档零写入')
+    assert(
+      rejectedHook.current.state.careerProjects.length === 0 &&
+        rejectedHook.current.state.actedThisSlot === false,
+      '未开放新书被拒绝时不创建作品且不消耗行动',
+    )
+  } finally {
+    rejectedHook.unmount()
   }
 }
 

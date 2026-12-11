@@ -73,7 +73,12 @@ import type { LegacyProfile, StartingIdentity } from '../data/legacy'
 import type { ProfessionType } from '../types/career'
 import { WRITER_ACTION_BY_ID } from '../data/writer'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
-import { PLATFORMS, getPlatformAuthorRank } from '../data/platforms'
+import {
+  OPEN_PLATFORM_LIST,
+  PLATFORMS,
+  getPlatformAuthorRank,
+  isPlatformOpen,
+} from '../data/platforms'
 import { generateMarketTrend, tickMarketTrend } from '../data/marketTrends'
 import { simulatePlatformDaily } from '../engine/platformEngine'
 import { deleteWorldSave, writeWorldSave } from '../save/worldSaveStorage'
@@ -2071,14 +2076,13 @@ export function useGame(initialSetup?: StartSetup) {
       platformId?: import('../types/platform').NovelPlatformId
       draft?: import('../types/career').BookCreationDraft
     }) => {
-      if (state.actedThisSlot) return
+      const platformId =
+        input?.platformId ?? OPEN_PLATFORM_LIST[0]?.id ?? 'ZHONGDIAN'
+      if (state.actedThisSlot || !isPlatformOpen(platformId)) return
 
       // 请求自动保存：开新书修改状态和日志
       requestAutoSave(requestIdentity)
 
-      const platformId =
-        input?.platformId ??
-        (Object.keys(PLATFORMS)[0] as import('../types/platform').NovelPlatformId)
       const project = createWriterProject({
         day: state.day,
         platformId,
