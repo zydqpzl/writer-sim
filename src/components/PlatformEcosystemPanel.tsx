@@ -10,6 +10,7 @@ import type {
   Leaderboard,
   NPCCreator,
   NPCInteraction,
+  NovelPlatformId,
   PlatformMemeTrend,
 } from '../types/platform'
 import type { WriterProject } from '../types/career'
@@ -20,6 +21,8 @@ interface PlatformEcosystemPanelProps {
   interactions: NPCInteraction[]
   memeTrends: PlatformMemeTrend[]
   activeProject?: WriterProject
+  /** 进入该平台的独立网站场景（P3-A 仅书盟中文网提供） */
+  onOpenSite?: (platformId: NovelPlatformId) => void
 }
 
 const BOARD_LABELS: Record<BoardType, string> = {
@@ -56,6 +59,7 @@ export default function PlatformEcosystemPanel({
   interactions,
   memeTrends,
   activeProject,
+  onOpenSite,
 }: PlatformEcosystemPanelProps) {
   const [selectedPlatformId, setSelectedPlatformId] = useState(
     activeProject && isPlatformOpen(activeProject.platformId)
@@ -119,6 +123,18 @@ export default function PlatformEcosystemPanel({
               新书扶持 {(selectedPlatform.newBookBoost * 100).toFixed(0)}%
             </span>
           </div>
+
+          {/* 独立网站入口：当前仅书盟中文网提供 */}
+          {onOpenSite && selectedPlatformId === 'ZHONGDIAN' && (
+            <button
+              type="button"
+              onClick={() => onOpenSite(selectedPlatformId)}
+              className="mt-2 flex w-full items-center justify-between gap-2 rounded-md bg-[#123b31] px-2.5 py-2 text-[11px] font-medium text-[#f3efe2] transition-colors hover:bg-[#0e2f27]"
+            >
+              <span>进入{selectedPlatform.name}</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          )}
         </div>
 
         {/* NPC 主动互动 */}

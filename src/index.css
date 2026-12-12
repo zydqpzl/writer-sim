@@ -52,3 +52,26 @@
     max-height: 90dvh;
   }
 }
+
+/* P3-A 小说网站全屏容器：优先使用 dvh，不支持时回退到 vh */
+.site-viewport {
+  height: 100vh;
+}
+
+@supports (height: 100dvh) {
+  .site-viewport {
+    height: 100dvh;
+  }
+}
+
+/* 低高度（手机横屏）下压缩网站装饰区域与头部留白 */
+@media (max-height: 560px) {
+  .site-hero {
+    display: none;
+  }
+
+  .site-header {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+}

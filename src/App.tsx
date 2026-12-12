@@ -14,6 +14,7 @@ import AuthorArchivePanel from './components/AuthorArchivePanel'
 import TopBar from './components/TopBar'
 import WorldSelectModal from './components/WorldSelectModal'
 import AssetStoreModal from './components/AssetStoreModal'
+import NovelSiteOverlay from './components/site/NovelSiteOverlay'
 import YearSummaryModal from './components/YearSummaryModal'
 import CareerSelectModal from './components/CareerSelectModal'
 import { legacyPointsFor } from './data/legacy'
@@ -29,6 +30,7 @@ import {
   getEmergencyAction,
 } from './data/gameData'
 import { OPEN_PLATFORM_LIST } from './data/platforms'
+import type { NovelPlatformId } from './types/platform'
 import { useGame } from './hooks/useGame'
 import type { BootBlockReason, BootWarning } from './save/worldBoot'
 import { getWorldMeta, listWorlds, setCurrentWorld } from './save/worldLifecycle'
@@ -130,6 +132,8 @@ export default function App() {
   const [debugOpen, setDebugOpen] = useState(false)
   const [achievementOpen, setAchievementOpen] = useState(false)
   const [assetStoreOpen, setAssetStoreOpen] = useState(false)
+  // P3-A 当前访问的独立小说网站：单一状态，null 表示未访问任何站点
+  const [activeSite, setActiveSite] = useState<NovelPlatformId | null>(null)
   // 若本地已保存携带卡牌且已有回响，说明上一局已结算但尚未开始新局，优先展示 setup
   const [setupOpen, setSetupOpen] = useState(
     () => legacyProfile.keptCardIds.length > 0 && legacyProfile.totalLegacyPoints > 0,
@@ -283,6 +287,7 @@ export default function App() {
     setDebugOpen(false)
     setAchievementOpen(false)
     setAssetStoreOpen(false)
+    setActiveSite(null)
     setSettleError(null)
     setDismissError(null)
     setWorldActionError(null)
@@ -1009,6 +1014,7 @@ export default function App() {
                 interactions={state.platformEcosystem.interactions}
                 memeTrends={state.platformEcosystem.memeTrends}
                 activeProject={activeProject}
+                onOpenSite={setActiveSite}
               />
             </div>
             <div className="flex-[45] min-h-0 overflow-hidden">
@@ -1017,6 +1023,19 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {/* P3-A 独立小说网站场景：z-40，低于必须优先处理的游戏弹窗（z-50） */}
+      {activeSite && (
+        <NovelSiteOverlay
+          platformId={activeSite}
+          day={state.day}
+          npcs={state.platformEcosystem.npcs}
+          projects={state.careerProjects}
+          leaderboards={state.platformEcosystem.leaderboards}
+          rumors={state.platformEcosystem.rumors}
+          onClose={() => setActiveSite(null)}
+        />
+      )}
 
       {/* 创作工坊弹窗：放入灵感卡牌 + 赌博转化 */}
       {creationOpen && (
