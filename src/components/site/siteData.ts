@@ -6,6 +6,7 @@ import { isWriterProject } from '../../types/career'
 import type {
   BoardType,
   Leaderboard,
+  LeaderboardEntry,
   NPCCreator,
   NovelPlatformId,
   PlatformRumor,
@@ -129,16 +130,44 @@ export const SITE_BOARD_HINTS: Record<BoardType, string> = {
   RECOMMEND: '按平台算法热度与商业、话题表现排序',
 }
 
-/** 取本站已存在的榜单，保持引擎给出的 rank 与顺序 */
+/** 榜单条目对应的公开作品 key（与 getSiteBooks 的 key 规则一致） */
+function publicBookKeyOf(entry: LeaderboardEntry): string {
+  return entry.type === 'player' ? `project-${entry.id}` : `npc-${entry.id}`
+}
+
+/**
+ * 取本站已存在的榜单，并按公开作品集合过滤条目。
+ * - 只保留能对应到本站公开作品（getSiteBooks）的条目，未上架/已弃更/非本站作品一律不公开；
+ * - 玩家条目的作者名以公开作品的实际 penName 为准，不使用引擎占位名；
+ * - 保留引擎给出的原始顺序与 rank，不重算分数、不重新编号；
+ * - 返回新的榜单与条目对象，不修改入参的 Leaderboard 与 entries。
+ */
 export function getSiteLeaderboards(
   leaderboards: Leaderboard[],
   platformId: NovelPlatformId,
+  siteBooks: SiteBook[],
 ): Leaderboard[] {
+  const publicBooks = new Map(siteBooks.map((book) => [book.key, book]))
+
   return SITE_BOARD_ORDER.map((boardType) =>
     leaderboards.find(
       (lb) => lb.platformId === platformId && lb.boardType === boardType,
     ),
-  ).filter((lb): lb is Leaderboard => !!lb)
+  )
+    .filter((lb): lb is Leaderboard => !!lb)
+    .map((board) => ({
+      ...board,
+      entries: board.entries
+        .filter((entry) => publicBooks.has(publicBookKeyOf(entry)))
+        .map((entry) =>
+          entry.type === 'player'
+            ? {
+                ...entry,
+                author: publicBooks.get(publicBookKeyOf(entry))!.author,
+              }
+            : entry,
+        ),
+    }))
 }
 
 /** 只取本站动态，最新的在前 */

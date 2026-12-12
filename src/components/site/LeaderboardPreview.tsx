@@ -42,6 +42,8 @@ export default function LeaderboardPreview({
             {board.entries.slice(0, 10).map((entry) => (
               <li
                 key={`${board.boardType}-${entry.id}`}
+                data-testid="site-rank-row"
+                data-rank={entry.rank}
                 className="flex min-w-0 items-center gap-1.5 text-[11px] leading-5"
               >
                 <span

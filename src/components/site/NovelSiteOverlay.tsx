@@ -41,7 +41,7 @@ export default function NovelSiteOverlay({
 
   const platform = PLATFORMS.ZHONGDIAN
   const books = getSiteBooks('ZHONGDIAN', npcs, projects)
-  const siteLeaderboards = getSiteLeaderboards(leaderboards, 'ZHONGDIAN')
+  const siteLeaderboards = getSiteLeaderboards(leaderboards, 'ZHONGDIAN', books)
   const siteRumors = getSiteRumors(rumors, 'ZHONGDIAN')
 
   return (

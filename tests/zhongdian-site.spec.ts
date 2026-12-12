@@ -38,7 +38,13 @@ interface SiteSaveState {
         platformId: string
         boardType: string
         updatedDay: number
-        entries: Array<{ id: string; rank: number; title: string }>
+        entries: Array<{
+          type: 'player' | 'npc'
+          id: string
+          rank: number
+          title: string
+          author: string
+        }>
       }>
       rumors: Array<{ id: string; platformId: string; day: number; text: string }>
     }
@@ -130,6 +136,17 @@ async function advanceOneDay(page: Page): Promise<void> {
       .getByRole('button', { name: /结束今日|进入下午|进入晚上/ })
       .click()
   }
+}
+
+/** 推进一个时段；若本时段已行动则直接进入下一时段 */
+async function advanceSlotOrDay(page: Page): Promise<void> {
+  const nextButton = page.getByRole('button', {
+    name: /结束今日|进入下午|进入晚上/,
+  })
+  if (await nextButton.isDisabled()) {
+    await page.getByRole('button', { name: /摆烂\s*\/\s*休息/ }).click()
+  }
+  await nextButton.click()
 }
 
 /** 计算存档中书盟公开作品应有的数量（NPC 连载/停更 + 玩家已上架） */
@@ -354,13 +371,246 @@ test('P3-A：四种视口下无横向溢出，页头与返回按钮可见', asyn
     expect(box!.height).toBeGreaterThanOrEqual(32)
     expect(box!.width).toBeGreaterThanOrEqual(60)
 
-    // 主内容区独立纵向滚动
+    // 主内容区独立纵向滚动，且页面本身不产生滚动
     const scroller = site.locator('div.overflow-y-auto').first()
-    expect(await scroller.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+    expect(await scroller.evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto')
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollHeight >
+          document.documentElement.clientHeight,
+      ),
+    ).toBe(false)
+    if (viewport.height < 600) {
+      expect(
+        await scroller.evaluate((el) => el.scrollHeight > el.clientHeight),
+      ).toBe(true)
+    }
 
     await page.screenshot({
       path: `p3a-screenshots/zhongdian-home-${viewport.name}.png`,
       fullPage: false,
     })
   }
+})
+
+// ============================================================================
+// 公开榜单过滤专项
+// ============================================================================
+
+/** 网站榜单渲染顺序（与 siteData.SITE_BOARD_ORDER 一致） */
+const SITE_BOARD_ORDER = ['READING', 'NEW_BOOK', 'MONTHLY_TICKET', 'RECOMMEND'] as const
+
+/** 在书盟开一本新书（此时尚未上架），返回作品 id 与书名 */
+async function createUnpublishedBook(page: Page): Promise<{ id: string; title: string }> {
+  await page.getByRole('button', { name: /开启全新商业连载/ }).click()
+  const writerDialog = page.getByRole('dialog').filter({ hasText: '新书立项' })
+  await writerDialog.waitFor({ state: 'visible' })
+  await writerDialog.getByRole('button', { name: '在 书盟中文网 开书', exact: true }).click()
+  await writerDialog.waitFor({ state: 'hidden' })
+
+  const save = await waitForSave(page, (state) =>
+    state.state.careerProjects.some(
+      (project) =>
+        project.professionType === 'WRITER' && project.platformId === 'ZHONGDIAN',
+    ),
+  )
+  const project = save.state.careerProjects.find(
+    (candidate) =>
+      candidate.professionType === 'WRITER' &&
+      candidate.platformId === 'ZHONGDIAN',
+  )
+  if (!project) throw new Error('未能创建书盟新书')
+  return { id: project.id, title: project.title }
+}
+
+test('P3-A：未上架作品已进入引擎榜单时，网站公开榜单仍不显示且排名顺序不变', async ({
+  page,
+}) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  await waitForSave(page, (save) => save.state.day === 1)
+
+  const project = await createUnpublishedBook(page)
+
+  // 跨日生成榜单（开书当天已在上午消耗行动，先补满当日剩余时段）
+  for (let i = 0; i < 3; i++) {
+    await advanceSlotOrDay(page)
+  }
+  const save = await waitForSave(
+    page,
+    (state) =>
+      state.state.day >= 2 &&
+      state.state.platformEcosystem.leaderboards.some(
+        (board) => board.platformId === 'ZHONGDIAN',
+      ),
+  )
+
+  const boards = save.state.platformEcosystem.leaderboards.filter(
+    (board) => board.platformId === 'ZHONGDIAN',
+  )
+  // 复现前提：引擎确实把未上架作品写入了榜单
+  const playerEntries = boards.flatMap((board) =>
+    board.entries.filter((entry) => entry.type === 'player'),
+  )
+  expect(playerEntries.some((entry) => entry.id === project.id)).toBe(true)
+
+  const beforeRaw = await page.evaluate((key) => window.localStorage.getItem(key), SAVE_KEY)
+
+  await page.getByRole('button', SITE_ENTRY).click()
+  const site = page.getByTestId('novel-site')
+  await expect(site).toBeVisible()
+
+  const boardElements = site.getByTestId('site-leaderboard')
+  await expect(boardElements).toHaveCount(boards.length)
+
+  // 逐榜比对：只保留合法公开条目，且原始顺序与 rank 不变
+  for (let i = 0; i < SITE_BOARD_ORDER.length; i++) {
+    const saved = boards.find((board) => board.boardType === SITE_BOARD_ORDER[i])
+    if (!saved) continue
+    const publicEntries = saved.entries
+      .filter((entry) => entry.type === 'npc')
+      .slice(0, 10)
+    const renderedRanks = await boardElements
+      .nth(i)
+      .getByTestId('site-rank-row')
+      .evaluateAll((elements) =>
+        elements.map((element) => element.getAttribute('data-rank')),
+      )
+    expect(renderedRanks).toEqual(publicEntries.map((entry) => String(entry.rank)))
+  }
+
+  // 未上架作品不出现在任何榜单中
+  await expect(
+    site.getByTestId('site-rank-row').getByText('我的', { exact: true }),
+  ).toHaveCount(0)
+  await expect(site.getByText(project.title, { exact: true })).toHaveCount(0)
+
+  // 浏览网站不修改存档与原始榜单数据
+  const afterRaw = await page.evaluate((key) => window.localStorage.getItem(key), SAVE_KEY)
+  expect(afterRaw).toBe(beforeRaw)
+  const after = JSON.parse(afterRaw as string) as SiteSaveState
+  const afterPlayerEntries = after.state.platformEcosystem.leaderboards
+    .filter((board) => board.platformId === 'ZHONGDIAN')
+    .flatMap((board) => board.entries.filter((entry) => entry.type === 'player'))
+  expect(afterPlayerEntries.length).toBe(playerEntries.length)
+  expect(afterPlayerEntries.map((entry) => entry.rank)).toEqual(
+    playerEntries.map((entry) => entry.rank),
+  )
+})
+
+test('P3-A：已上架作品在网站榜单正常显示且作者名为实际笔名', async ({ page }) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  await waitForSave(page, (save) => save.state.day === 1)
+
+  const project = await createUnpublishedBook(page)
+
+  // 模拟作品已上架：写入合法的 dayLaunched 与已上架阶段
+  await page.evaluate(
+    ({ key, projectId }) => {
+      const raw = window.localStorage.getItem(key)
+      if (!raw) throw new Error('缺少可修改的存档')
+      const save = JSON.parse(raw) as SiteSaveState
+      const target = save.state.careerProjects.find(
+        (candidate) => candidate.id === projectId,
+      )
+      if (!target) throw new Error('存档中找不到目标作品')
+      target.stage = 'LAUNCHED'
+      target.dayLaunched = save.state.day
+      window.localStorage.setItem(key, JSON.stringify(save))
+    },
+    { key: SAVE_KEY, projectId: project.id },
+  )
+
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+
+  for (let i = 0; i < 3; i++) {
+    await advanceSlotOrDay(page)
+  }
+  await waitForSave(
+    page,
+    (state) =>
+      state.state.day >= 2 &&
+      state.state.platformEcosystem.leaderboards.some(
+        (board) => board.platformId === 'ZHONGDIAN',
+      ),
+  )
+
+  await page.getByRole('button', SITE_ENTRY).click()
+  const site = page.getByTestId('novel-site')
+  await expect(site).toBeVisible()
+
+  // 作品出现在公开书架与榜单中
+  const rows = site.getByTestId('site-rank-row').filter({ hasText: project.title })
+  await expect(rows.first()).toBeVisible()
+  await expect(
+    rows.first().getByText('我的', { exact: true }),
+  ).toBeVisible()
+
+  // 作者名使用公开作品的实际 penName，而不是引擎占位名
+  const save = await waitForSave(page, (state) => state.state.day >= 2)
+  const activeProject = save.state.careerProjects.find(
+    (candidate) => candidate.id === project.id,
+  )
+  expect(activeProject?.penName).toBeTruthy()
+  await expect(rows.first()).toContainText(activeProject!.penName)
+})
+
+test('P3-A：榜单只剩未公开条目时显示暂无上榜作品空状态', async ({ page }) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  await waitForSave(page, (save) => save.state.day === 1)
+
+  const project = await createUnpublishedBook(page)
+  for (let i = 0; i < 3; i++) {
+    await advanceSlotOrDay(page)
+  }
+  await waitForSave(
+    page,
+    (state) =>
+      state.state.day >= 2 &&
+      state.state.platformEcosystem.leaderboards.some(
+        (board) => board.platformId === 'ZHONGDIAN',
+      ),
+  )
+
+  // 让本站各榜只剩该未上架作品的条目
+  const stripped = await page.evaluate(
+    ({ key, projectId }) => {
+      const raw = window.localStorage.getItem(key)
+      if (!raw) throw new Error('缺少可修改的存档')
+      const save = JSON.parse(raw) as SiteSaveState
+      let kept = 0
+      for (const board of save.state.platformEcosystem.leaderboards) {
+        if (board.platformId !== 'ZHONGDIAN') continue
+        board.entries = board.entries.filter(
+          (entry) => entry.type === 'player' && entry.id === projectId,
+        )
+        board.entries.forEach((entry, index) => {
+          entry.rank = index + 1
+        })
+        kept += board.entries.length
+      }
+      window.localStorage.setItem(key, JSON.stringify(save))
+      return kept
+    },
+    { key: SAVE_KEY, projectId: project.id },
+  )
+  expect(stripped).toBeGreaterThan(0)
+
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+
+  await page.getByRole('button', SITE_ENTRY).click()
+  const site = page.getByTestId('novel-site')
+  await expect(site).toBeVisible()
+
+  // 榜单本身存在，但没有任何合法公开条目
+  await expect(site.getByTestId('site-leaderboard').first()).toBeVisible()
+  await expect(site.getByText('暂无上榜作品')).toHaveCount(
+    await site.getByTestId('site-leaderboard').count(),
+  )
+  await expect(site.getByText(project.title, { exact: true })).toHaveCount(0)
 })
