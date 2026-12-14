@@ -3182,6 +3182,11 @@ export function useGame(initialSetup?: StartSetup) {
         state.unlockedMemes,
         state.platformEcosystem.memeTrends,
         newDay,
+        undefined,
+        {
+          interactions: state.platformEcosystem.interactions,
+          rumors: state.platformEcosystem.rumors,
+        },
       )
 
       // 把 NPC 互动和梗传播效果应用到玩家当前作品

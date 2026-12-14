@@ -18,9 +18,44 @@ import type {
 } from '../types/platform'
 import type { AuthorMeme, MarketTrend, WriterProject } from '../types/career'
 
-let npcIdSeed = 1
-let rumorIdSeed = 1
-let interactionIdSeed = 1
+/* ============================================================
+ * 实体 ID 分配
+ * ============================================================ */
+
+type PlatformEntityIdPrefix = 'npc' | 'rumor' | 'interaction'
+
+/**
+ * 根据当前保留的记录建立局部 ID 分配器。
+ * 每次初始化或每日模拟只扫描一次；序号用 BigInt 递增，避免超大旧编号精度碰撞。
+ * 非标准 ID 仍进入占用集合，但不参与序号计算。
+ */
+export function createPlatformEntityIdAllocator(
+  prefix: PlatformEntityIdPrefix,
+  existingIds: Iterable<string>,
+): () => string {
+  const occupied = new Set(existingIds)
+  const canonicalId = new RegExp(`^${prefix}_([1-9]\\d*)$`)
+  let maximum = 0n
+
+  for (const id of occupied) {
+    const match = canonicalId.exec(id)
+    if (!match) continue
+    const sequence = BigInt(match[1])
+    if (sequence > maximum) maximum = sequence
+  }
+
+  let next = maximum + 1n
+  return () => {
+    let id = `${prefix}_${next}`
+    while (occupied.has(id)) {
+      next += 1n
+      id = `${prefix}_${next}`
+    }
+    next += 1n
+    occupied.add(id)
+    return id
+  }
+}
 
 /* ============================================================
  * 工具函数
@@ -114,9 +149,10 @@ const NPC_STYLES: NPCCreatorStyle[] = [
  * NPC 生成
  * ============================================================ */
 
-/** 根据平台风格权重生成一个 NPC 同行 */
+/** 根据平台风格权重生成一个 NPC 同行；ID 由调用方的局部分配器提供 */
 export function generateNPC(
   platformId: NovelPlatformId,
+  allocateId: () => string,
   rng: () => number = Math.random,
 ): NPCCreator {
   const style = randomPick(NPC_STYLES, rng)
@@ -145,7 +181,7 @@ export function generateNPC(
   )
 
   return {
-    id: `npc_${npcIdSeed++}`,
+    id: allocateId(),
     name: randomPick(NPC_NAME_POOL, rng),
     style,
     currentBookTitle: randomPick(NPC_BOOK_TITLES[style], rng),
@@ -170,9 +206,10 @@ export function generateInitialNpcs(
   rng: () => number = Math.random,
 ): NPCCreator[] {
   const npcs: NPCCreator[] = []
+  const allocateNpcId = createPlatformEntityIdAllocator('npc', [])
   for (const platformId of Object.keys(PLATFORMS) as NovelPlatformId[]) {
     for (let i = 0; i < countPerPlatform; i++) {
-      npcs.push(generateNPC(platformId, rng))
+      npcs.push(generateNPC(platformId, allocateNpcId, rng))
     }
   }
   return npcs
@@ -447,6 +484,7 @@ function respawnNPCs(
   npcs: NPCCreator[],
   platformId: NovelPlatformId,
   targetCount: number,
+  allocateNpcId: () => string,
   rng: () => number = Math.random,
 ): NPCCreator[] {
   const activeCount = npcs.filter(
@@ -454,7 +492,7 @@ function respawnNPCs(
   ).length
   const newNpcs: NPCCreator[] = []
   for (let i = activeCount; i < targetCount; i++) {
-    newNpcs.push(generateNPC(platformId, rng))
+    newNpcs.push(generateNPC(platformId, allocateNpcId, rng))
   }
   return [...npcs, ...newNpcs]
 }
@@ -487,11 +525,16 @@ export function processNPCInteractions(
   npcs: NPCCreator[],
   leaderboards: Leaderboard[],
   day: number,
+  allocateInteractionId: () => string,
   rng: () => number = Math.random,
 ): { updatedNpcs: NPCCreator[]; interactions: NPCInteraction[]; logs: string[] } {
   const interactions: NPCInteraction[] = []
   const logs: string[] = []
   let updatedNpcs = npcs
+  const npcIdCounts = new Map<string, number>()
+  for (const npc of npcs) {
+    npcIdCounts.set(npc.id, (npcIdCounts.get(npc.id) ?? 0) + 1)
+  }
 
   // 只看玩家所在平台的榜单
   const playerRankings = leaderboards
@@ -512,11 +555,12 @@ export function processNPCInteractions(
   // 只有冲进前 15 名才会触发互动
   if (bestRank > 15) return { updatedNpcs, interactions, logs }
 
-  // 候选 NPC：同平台、活跃、未互动过或关系中性
+  // 重复 ID 的旧档保留原始记录，但不为归属不明的 NPC 生成新互动。
   const candidates = npcs.filter(
     (n) =>
       n.platformId === playerProject.platformId &&
       n.status === 'ACTIVE' &&
+      npcIdCounts.get(n.id) === 1 &&
       (!n.hasMetPlayer || Math.abs(n.relationship) < 20),
   )
   if (candidates.length === 0) return { updatedNpcs, interactions, logs }
@@ -555,7 +599,7 @@ export function processNPCInteractions(
     }
 
     interactions.push({
-      id: `interaction_${interactionIdSeed++}`,
+      id: allocateInteractionId(),
       day,
       platformId: playerProject.platformId,
       npcId: npc.id,
@@ -751,12 +795,30 @@ export function simulatePlatformDaily(
   currentTrends: PlatformMemeTrend[],
   day: number,
   rng: () => number = Math.random,
+  retainedRecords: {
+    interactions?: readonly NPCInteraction[]
+    rumors?: readonly PlatformRumor[]
+  } = {},
 ): PlatformDailyResult {
+  const retainedInteractions = retainedRecords.interactions ?? []
+  const retainedRumors = retainedRecords.rumors ?? []
+  const allocateNpcId = createPlatformEntityIdAllocator('npc', [
+    ...currentNpcs.map((npc) => npc.id),
+    ...retainedInteractions.map((interaction) => interaction.npcId),
+  ])
+  const allocateInteractionId = createPlatformEntityIdAllocator(
+    'interaction',
+    retainedInteractions.map((interaction) => interaction.id),
+  )
+  const allocateRumorId = createPlatformEntityIdAllocator(
+    'rumor',
+    retainedRumors.map((rumor) => rumor.id),
+  )
   let npcs = currentNpcs
 
   // 1. 补充各平台生态位
   for (const platformId of Object.keys(PLATFORMS) as NovelPlatformId[]) {
-    npcs = respawnNPCs(npcs, platformId, 4, rng)
+    npcs = respawnNPCs(npcs, platformId, 4, allocateNpcId, rng)
   }
 
   // 2. 模拟每个活跃 NPC
@@ -792,6 +854,7 @@ export function simulatePlatformDaily(
       updatedNpcs,
       updatedLeaderboards,
       day,
+      allocateInteractionId,
       rng,
     )
     interactedNpcs = interactionResult.updatedNpcs
@@ -815,7 +878,7 @@ export function simulatePlatformDaily(
     .filter((text) => text.includes('【'))
     .slice(0, 3)
     .map((text) => ({
-      id: `rumor_${rumorIdSeed++}`,
+      id: allocateRumorId(),
       day,
       platformId: (
         Object.keys(PLATFORMS).find((pid) =>
