@@ -370,16 +370,42 @@ export interface SemanticNpc {
   }
 }
 
+/** 身份映射可为 Map 或普通对象；普通对象只认自有属性。 */
+export type SemanticIdMap = ReadonlyMap<string, string> | Readonly<Record<string, string>>
+
 /**
- * 跨版本语义投影。未来适配器可用 idMap 将合法重发的 ID 映射回基线键，
+ * 按命名空间隔离的身份映射。NPC 作者/作品与玩家项目各自独立，
+ * 避免玩家项目 ID 碰巧等于旧 NPC ID 时被错误改写。
+ */
+export interface SemanticIdentityMaps {
+  npc?: SemanticIdMap
+  player?: SemanticIdMap
+}
+
+function lookupSemanticId(map: SemanticIdMap | undefined, id: string): string {
+  if (!map) return id
+  if (map instanceof Map) {
+    const mapped = map.get(id)
+    return typeof mapped === 'string' ? mapped : id
+  }
+  // 只读取自有属性，避免 constructor、__proto__、toString 等原型链误命中
+  if (Object.prototype.hasOwnProperty.call(map, id)) {
+    const mapped = (map as Readonly<Record<string, string>>)[id]
+    if (typeof mapped === 'string') return mapped
+  }
+  return id
+}
+
+/**
+ * 跨版本语义投影。未来适配器可用 maps 将合法重发的 ID 映射回基线键，
  * 但不能根据笔名、书名或数组位置猜测旧引用归属。
  */
 export function projectSemanticNpcs(
   npcs: readonly NPCCreator[],
-  idMap: Readonly<Record<string, string>> = {},
+  maps: SemanticIdentityMaps = {},
 ): SemanticNpc[] {
   return npcs.map((npc) => ({
-    key: idMap[npc.id] ?? npc.id,
+    key: lookupSemanticId(maps.npc, npc.id),
     author: {
       name: npc.name,
       style: npc.style,
@@ -404,7 +430,7 @@ export function projectSemanticNpcs(
 
 export function projectSemanticLeaderboards(
   boards: readonly Leaderboard[],
-  idMap: Readonly<Record<string, string>> = {},
+  maps: SemanticIdentityMaps = {},
 ) {
   return boards.map((board) => ({
     platformId: board.platformId,
@@ -412,7 +438,11 @@ export function projectSemanticLeaderboards(
     updatedDay: board.updatedDay,
     entries: board.entries.map((entry) => ({
       type: entry.type,
-      key: `${entry.type}:${idMap[entry.id] ?? entry.id}`,
+      // 玩家条目只查玩家映射，NPC 条目只查 NPC 映射，二者互不借用
+      key: `${entry.type}:${lookupSemanticId(
+        entry.type === 'player' ? maps.player : maps.npc,
+        entry.id,
+      )}`,
       rank: entry.rank,
       score: entry.score,
       title: entry.title,
@@ -423,12 +453,12 @@ export function projectSemanticLeaderboards(
 
 export function projectSemanticInteractions(
   interactions: readonly NPCInteraction[],
-  idMap: Readonly<Record<string, string>> = {},
+  maps: SemanticIdentityMaps = {},
 ) {
   return interactions.map((interaction) => ({
     day: interaction.day,
     platformId: interaction.platformId,
-    npcKey: idMap[interaction.npcId] ?? interaction.npcId,
+    npcKey: lookupSemanticId(maps.npc, interaction.npcId),
     npcName: interaction.npcName,
     type: interaction.type,
     text: interaction.text,

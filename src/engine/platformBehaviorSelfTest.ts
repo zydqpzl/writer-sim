@@ -534,6 +534,132 @@ assert(
 }
 
 // ============================================================================
+// C8. 跨版本身份映射语义（玩家与 NPC 独立）
+// ============================================================================
+section('C8. 跨版本身份映射语义（玩家与 NPC 独立）')
+
+{
+  const sharedBoard: Leaderboard[] = [
+    {
+      platformId: 'ZHONGDIAN',
+      boardType: 'READING',
+      updatedDay: 2,
+      entries: [
+        { type: 'npc', id: 'npc_1', rank: 1, score: 90, title: 'NPC 作品', author: 'NPC 作者' },
+        { type: 'player', id: 'npc_1', rank: 2, score: 80, title: '玩家作品', author: '你' },
+      ],
+    },
+  ]
+  assertEqual(
+    projectSemanticLeaderboards(sharedBoard, { npc: { npc_1: 'old7' } })[0].entries.map((entry) => entry.key),
+    ['npc:old7', 'player:npc_1'],
+    'C8 玩家与 NPC 同 ID 且存在 NPC 映射时，玩家条目不被 NPC 映射改写',
+  )
+  assertEqual(
+    projectSemanticLeaderboards(sharedBoard, {
+      npc: { npc_1: 'old7' },
+      player: { npc_1: 'p_old' },
+    })[0].entries.map((entry) => entry.key),
+    ['npc:old7', 'player:p_old'],
+    'C8 玩家映射与 NPC 映射各自独立生效',
+  )
+  assertEqual(
+    projectSemanticLeaderboards(sharedBoard)[0].entries.map((entry) => entry.key),
+    ['npc:npc_1', 'player:npc_1'],
+    'C8 玩家与 NPC 同 ID 且不存在映射时，两类条目都保留原 ID',
+  )
+  assertEqual(
+    projectSemanticLeaderboards(sharedBoard, {
+      npc: new Map([['npc_1', 'old7']]),
+    })[0].entries.map((entry) => entry.key),
+    ['npc:old7', 'player:npc_1'],
+    'C8 Map 形式映射与普通对象形式映射结果一致',
+  )
+}
+
+{
+  const riskyIds = ['constructor', '__proto__', 'toString', '作者甲', '9007199254740993', 'npc_0007']
+  for (const id of riskyIds) {
+    const boards: Leaderboard[] = [
+      {
+        platformId: 'ZHONGDIAN',
+        boardType: 'READING',
+        updatedDay: 2,
+        entries: [
+          { type: 'npc', id, rank: 1, score: 90, title: '作品', author: '作者' },
+          { type: 'player', id, rank: 2, score: 80, title: '玩家作品', author: '你' },
+        ],
+      },
+    ]
+    const interactions: NPCInteraction[] = [
+      { id: 'interaction_1', day: 2, platformId: 'ZHONGDIAN', npcId: id, npcName: '作者', type: 'PRAISE', text: '互动文本' },
+    ]
+    const npcKeys = projectSemanticNpcs([makeNpc({ id })], { npc: { npc_other: 'old' } }).map((npc) => npc.key)
+    const boardKeys = projectSemanticLeaderboards(boards, { npc: { npc_other: 'old' } })[0].entries.map((entry) => entry.key)
+    const interactionKeys = projectSemanticInteractions(interactions, { npc: { npc_other: 'old' } }).map((item) => item.npcKey)
+    assertEqual(
+      { npcKeys, boardKeys, interactionKeys },
+      { npcKeys: [id], boardKeys: [`npc:${id}`, `player:${id}`], interactionKeys: [id] },
+      `C8 特殊 ID「${id}」在 NPC、榜单、互动三类投影中均原样保留，不命中原型链`,
+    )
+  }
+}
+
+{
+  const npcs = [
+    makeNpc({ id: 'npc_1', name: '作者一', currentBookTitle: '作品一' }),
+    makeNpc({ id: 'npc_2', name: '作者二', currentBookTitle: '作品二' }),
+  ]
+  const boards: Leaderboard[] = [
+    {
+      platformId: 'ZHONGDIAN',
+      boardType: 'READING',
+      updatedDay: 2,
+      entries: [
+        { type: 'npc', id: 'npc_1', rank: 1, score: 90, title: '作品一', author: '作者一' },
+        { type: 'npc', id: 'npc_2', rank: 2, score: 80, title: '作品二', author: '作者二' },
+      ],
+    },
+  ]
+  const interactions: NPCInteraction[] = [
+    { id: 'interaction_1', day: 2, platformId: 'ZHONGDIAN', npcId: 'npc_1', npcName: '作者一', type: 'PRAISE', text: '互动一' },
+    { id: 'interaction_2', day: 2, platformId: 'ZHONGDIAN', npcId: 'npc_2', npcName: '作者二', type: 'PRAISE', text: '互动二' },
+  ]
+  const maps = { npc: { npc_1: 'old7' } }
+  assertEqual(
+    projectSemanticNpcs(npcs, maps).map((npc) => npc.key),
+    ['old7', 'npc_2'],
+    'C8 身份映射只改写目标实体，非目标 NPC 键保持不变',
+  )
+  assertEqual(
+    projectSemanticLeaderboards(boards, maps)[0].entries.map((entry) => entry.key),
+    ['npc:old7', 'npc:npc_2'],
+    'C8 身份映射不改写非目标榜单条目',
+  )
+  assertEqual(
+    projectSemanticInteractions(interactions, maps).map((item) => item.npcKey),
+    ['old7', 'npc_2'],
+    'C8 身份映射不改写非目标互动',
+  )
+  assertEqual(
+    projectSemanticNpcs(npcs, maps).map((npc) => [npc.author.name, npc.work.title]),
+    [['作者一', '作品一'], ['作者二', '作品二']],
+    'C8 身份映射不依据笔名、书名改写归属，也不影响展示字段',
+  )
+}
+
+{
+  const none = projectSemanticNpcs(INITIAL_NPCS)
+  assert(
+    digest(none) === INITIAL_SEMANTIC_DIGEST &&
+      digest(projectSemanticNpcs(INITIAL_NPCS, {})) === INITIAL_SEMANTIC_DIGEST &&
+      digest(projectSemanticNpcs(INITIAL_NPCS, { npc: {} })) === INITIAL_SEMANTIC_DIGEST &&
+      digest(projectSemanticNpcs(INITIAL_NPCS, { npc: new Map() })) === INITIAL_SEMANTIC_DIGEST,
+    'C8 不传映射、空对象映射、空 Map 映射均不改变原有正常档语义摘要',
+  )
+}
+
+// ============================================================================
 // D. 互动、传闻、梗传播及文本来源
 // ============================================================================
 section('D. 互动、传闻、梗传播及文本来源')
@@ -892,21 +1018,49 @@ for (const golden of LONG_SIMULATION_GOLDENS) {
   assertEqual(longSummary(actual), longSummary(golden), `G ${golden.label} 固定汇总、体积、玩家排名及 RNG 后续状态`)
   assertEqual(actual.daily.map(dailyCountTuple), golden.dailyCounts, `G ${golden.label} 每日 NPC 状态、补位、完结弃更、互动传闻、保留数及随机次数`)
 
-  let firstDailyMismatch = ''
+  // 日期优先：先求每类最早差异日，再取六类中的最早一天，
+  // 避免先检查的类别在后期出现差异时掩盖其他类别更早的差异。
+  const firstMismatchByCategory: Array<{
+    category: typeof digestCategories[number]
+    day: number
+    actual: string
+    expected: string
+  }> = []
   for (const category of digestCategories) {
     const actualHashes = decodeDailyDigests(encodeDailyDigests(actual.daily, category), 365)
     const expectedHashes = decodeDailyDigests(golden.dailyDigests[category], 365)
     for (let index = 0; index < expectedHashes.length; index++) {
       if (actualHashes[index] !== expectedHashes[index]) {
-        firstDailyMismatch = `${category}@day${actual.daily[index].day}: ${actualHashes[index]} != ${expectedHashes[index]}`
-        console.log(`    当日实际摘要：${JSON.stringify(actual.daily[index])}`)
-        console.log(`    当日固定计数：${JSON.stringify(golden.dailyCounts[index])}`)
+        firstMismatchByCategory.push({
+          category,
+          day: actual.daily[index].day,
+          actual: actualHashes[index],
+          expected: expectedHashes[index],
+        })
         break
       }
     }
-    if (firstDailyMismatch) break
   }
-  assert(firstDailyMismatch === '', `G ${golden.label} 六类逐日摘要固定${firstDailyMismatch ? `；首个差异 ${firstDailyMismatch}` : ''}`)
+  let earliestMismatch: (typeof firstMismatchByCategory)[number] | null = null
+  for (const mismatch of firstMismatchByCategory) {
+    if (!earliestMismatch || mismatch.day < earliestMismatch.day) earliestMismatch = mismatch
+  }
+  if (earliestMismatch) {
+    console.log(`    各类别最早差异日：${firstMismatchByCategory
+      .map((item) => `${item.category}@day${item.day}`)
+      .join('、')}`)
+    const mismatchIndex = actual.daily.findIndex((summary) => summary.day === earliestMismatch!.day)
+    console.log(`    最早差异日实际摘要：${JSON.stringify(actual.daily[mismatchIndex])}`)
+    console.log(`    最早差异日固定计数：${JSON.stringify(golden.dailyCounts[mismatchIndex])}`)
+  }
+  assert(
+    earliestMismatch === null,
+    `G ${golden.label} 六类逐日摘要固定${
+      earliestMismatch
+        ? `；最早差异 day${earliestMismatch.day} 类别 ${earliestMismatch.category}：${earliestMismatch.actual} != ${earliestMismatch.expected}`
+        : ''
+    }`,
+  )
   assertEqual(
     actual.milestones.map((summary) => ({
       day: summary.day,
