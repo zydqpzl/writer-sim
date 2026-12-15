@@ -72,6 +72,7 @@ import {
 import type { LegacyProfile, StartingIdentity } from '../data/legacy'
 import type { ProfessionType } from '../types/career'
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
+import type { PlatformEcosystemState } from '../types/platform'
 import { WRITER_ACTION_BY_ID } from '../data/writer'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
 import {
@@ -81,7 +82,16 @@ import {
   isPlatformOpen,
 } from '../data/platforms'
 import { generateMarketTrend, tickMarketTrend } from '../data/marketTrends'
-import { simulatePlatformDaily } from '../engine/platformEngine'
+import {
+  computeMemeHypeBoost,
+  runPlatformDailyStep,
+} from '../engine/platformDailyRuntime'
+import type {
+  PlatformDailyFailureReason,
+  PlatformDailyStepResult,
+  PlatformRuntimeKind,
+} from '../engine/platformDailyRuntime'
+import type { PlatformEcosystemStateV3 } from '../types/platformV3'
 import { deleteWorldSave, writeWorldSave } from '../save/worldSaveStorage'
 import { writeWorldLegacy } from '../save/worldLegacyStorage'
 import {
@@ -411,6 +421,54 @@ export interface StartSetup {
   keptCardIds?: string[]
 }
 
+/* ============================================================
+ * P3-B1-B3c：v3 候选平台运行链（隔离注入）
+ *
+ * 正式 App 不传 options，运行链固定为 v2；
+ * 只有隔离的真实 Hook 测试会注入 v3 候选生态，且该模式：
+ * - 不写入正式世界存档（自动保存与手动重试均被拒绝）；
+ * - 不维护 v2 NPC 数组作为第二份经营数据（GameState.platformEcosystem 保持空壳）；
+ * - 每次日结在完成后一次性提交 v3 生态。
+ * ============================================================ */
+
+/** 空壳 v2 生态：候选 v3 模式下 GameState 中的占位，不承载任何经营数据 */
+function createEmptyPlatformEcosystem(): PlatformEcosystemState {
+  return { npcs: [], leaderboards: [], rumors: [], interactions: [], memeTrends: [] }
+}
+
+/** 候选 v3 模式下把 GameState 里的 v2 平台生态置为空壳占位 */
+function withCandidatePlatformPlaceholder(
+  state: GameState,
+  isCandidate: boolean,
+): GameState {
+  return isCandidate
+    ? { ...state, platformEcosystem: createEmptyPlatformEcosystem() }
+    : state
+}
+
+/** v3 候选运行链的注入参数（仅测试使用） */
+export interface CandidatePlatformRuntimeV3 {
+  /** 初始 v3 生态；日结不会修改该对象 */
+  ecosystem: PlatformEcosystemStateV3
+  /** 可选随机源；不提供时使用 Math.random（与正式 v2 一致） */
+  rng?: () => number
+  activeTargetPerPlatform?: number
+  interactionRetentionLimit?: number
+  rumorRetentionLimit?: number
+}
+
+export interface UseGameOptions {
+  /** 仅在隔离测试中提供；提供即切换到 v3 候选运行链 */
+  candidatePlatformRuntimeV3?: CandidatePlatformRuntimeV3
+}
+
+/** 失败日结的运行态记录（不进入 GameState、不写入存档） */
+export interface PlatformDailyFailure {
+  day: number
+  reason: PlatformDailyFailureReason
+  issues: string[]
+}
+
 /** 生成一局新人生的唯一 ID（与既有 restart 流程保持一致） */
 function createRunId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
@@ -589,9 +647,27 @@ export function restoreEventChainState(
 }
 
 
-export function useGame(initialSetup?: StartSetup) {
+export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const [startSetup, setStartSetup] = useState<StartSetup | undefined>(initialSetup)
   const [bootVersion, setBootVersion] = useState(0)
+
+  // ====== P3-B1-B3c：候选 v3 运行链接入点 ======
+  // 只在挂载时读取一次注入参数：正式 App 不传，运行链固定为 v2。
+  const candidateRuntimeRef = useRef<CandidatePlatformRuntimeV3 | null>(
+    options?.candidatePlatformRuntimeV3 ?? null,
+  )
+  const platformRuntimeKind: PlatformRuntimeKind =
+    candidateRuntimeRef.current === null ? 'v2' : 'candidate-v3'
+  // v3 候选模式下 GameState.platformEcosystem 只保留空壳占位，不承载第二份经营数据
+  const isCandidateV3 = platformRuntimeKind === 'candidate-v3'
+  // 候选 v3 平台生态：唯一权威来源（正式 v2 模式恒为 null）
+  const [platformEcosystemV3, setPlatformEcosystemV3] =
+    useState<PlatformEcosystemStateV3 | null>(
+      () => candidateRuntimeRef.current?.ecosystem ?? null,
+    )
+  // 失败日结的运行态记录：不写入 GameState，也不写入存档
+  const [platformDailyFailure, setPlatformDailyFailure] =
+    useState<PlatformDailyFailure | null>(null)
 
   // ====== 启动存档恢复 ======
   // 只在首次渲染时计算一次，决定是新局还是恢复存档
@@ -672,15 +748,19 @@ export function useGame(initialSetup?: StartSetup) {
 
   // ====== 状态初始化 ======
   const [state, setState] = useState<GameState>(() => {
-    if (bootInit.bootStatus === 'restored') {
-      return bootInit.save.state
-    }
-    if (newGameInit) {
-      return newGameInit.state
-    }
-    // 异常状态：使用默认初始状态作为占位，实际由错误弹窗覆盖
-    const s = computeStartState(undefined, legacyProfile)
-    return applyLegacyOpeningEffects(s, legacyProfile.lastRunSummary).state
+    const initial = ((): GameState => {
+      if (bootInit.bootStatus === 'restored') {
+        return bootInit.save.state
+      }
+      if (newGameInit) {
+        return newGameInit.state
+      }
+      // 异常状态：使用默认初始状态作为占位，实际由错误弹窗覆盖
+      const s = computeStartState(undefined, legacyProfile)
+      return applyLegacyOpeningEffects(s, legacyProfile.lastRunSummary).state
+    })()
+    // 候选 v3 模式：v2 NPC 数组不参与运行，置为空壳，避免形成第二份经营数据
+    return withCandidatePlatformPlaceholder(initial, isCandidateV3)
   })
 
   const [logs, setLogs] = useState<LogEntry[]>(() => {
@@ -926,6 +1006,11 @@ export function useGame(initialSetup?: StartSetup) {
   // - 请求必须携带产生时的世界会话身份，写入前二次校验
   // - 连续失败 3 次后进入暂停状态，不再自动重试，保留待保存标记供手动重试
   useEffect(() => {
+    // 门 0（P3-B1-B3c）：候选 v3 运行链不得写入正式存档键
+    if (isCandidateV3) {
+      saveRequestedRef.current = null
+      return
+    }
     // 门 1：是否有保存请求
     const request = saveRequestedRef.current
     if (!request) return
@@ -981,6 +1066,10 @@ export function useGame(initialSetup?: StartSetup) {
    *  返回本次保存结果供 UI 展示。
    */
   const retrySave = useCallback((): { status: 'success' | 'error'; error?: string } => {
+    // P3-B1-B3c：候选 v3 运行链不写正式存档，手动重试同样拒绝
+    if (isCandidateV3) {
+      return { status: 'error', error: '候选运行链不写入正式存档' }
+    }
     const identity = currentIdentityRef.current
     if (!autoSaveEnabledRef.current || !identity) {
       return { status: 'error', error: '当前状态不允许保存' }
@@ -1030,7 +1119,8 @@ export function useGame(initialSetup?: StartSetup) {
       const save = bootInit.save
       logIdSeed = save.logIdSeed
       eventIdSeed = save.eventIdSeed
-      setState(save.state)
+      // 候选 v3 模式：存档里的 v2 平台生态不进入候选运行态
+      setState(withCandidatePlatformPlaceholder(save.state, isCandidateV3))
       setLogs(save.logs)
       setPendingEvent(save.pendingEvent)
       setEnding(bootInit.ending)
@@ -1062,7 +1152,7 @@ export function useGame(initialSetup?: StartSetup) {
       logIdSeed = 1
       eventIdSeed = 1
       setStartSetup(undefined)
-      setState(opening.state)
+      setState(withCandidatePlatformPlaceholder(opening.state, isCandidateV3))
       setLogs(createNewGameLogs(opening))
       setPendingEvent(createNewGamePendingEvent(opening))
       setEnding(null)
@@ -1180,7 +1270,7 @@ export function useGame(initialSetup?: StartSetup) {
       eventIdSeed = 1
       setStartSetup(nextSetup)
       setBootStatus('new_game')
-      setState(nextState)
+      setState(withCandidatePlatformPlaceholder(nextState, isCandidateV3))
       setLogs([
         {
           id: logIdSeed++,
@@ -3049,11 +3139,21 @@ export function useGame(initialSetup?: StartSetup) {
     if (!state.actedThisSlot) return
     const next = NEXT_SLOT[state.slot]
 
-    // 请求自动保存：本函数所有后续路径都会修改游戏状态
-    requestAutoSave(requestIdentity)
-
     if (next === 'next-day') {
       const newDay = state.day + 1
+
+      // P3-B1-B3c：日结日志先写入本批次缓冲区，只有平台日结成功后才一次性提交。
+      // 经济结算、事件与日期变化本来就只在最后 setState 提交，
+      // 因此「暂存 + 成功提交」即可让失败的日结不留下任何半完成痕迹。
+      const pendingDayLogs: {
+        day: number
+        slot: TimeSlot
+        kind: LogKind
+        text: string
+      }[] = []
+      const logDay = (kind: LogKind, text: string) => {
+        pendingDayLogs.push({ day: newDay, slot: 'morning', kind, text })
+      }
 
       // 地点相关每日开销：住房按当前 housingId 月租折算，回老家免房租但有家庭压力
       const dailyRent =
@@ -3061,9 +3161,7 @@ export function useGame(initialSetup?: StartSetup) {
       const dailyStress =
         state.location === 'hometown' ? HOMETOWN_DAILY_STRESS : 0
       const locationLabel = state.location === 'hometown' ? '老家' : '大城市'
-      log(
-        newDay,
-        'morning',
+      logDay(
         'system',
         `第 ${newDay} 天开始（${locationLabel}）：扣除生活费 ${dailyRent} 元${
           dailyStress > 0 ? `，家庭碎碎念压力 +${dailyStress}` : ''
@@ -3084,17 +3182,13 @@ export function useGame(initialSetup?: StartSetup) {
         if (traitResult.dailyStressDelta !== 0) {
           parts.push(`压力 ${traitResult.dailyStressDelta > 0 ? '+' : ''}${traitResult.dailyStressDelta}`)
         }
-        log(
-          newDay,
-          'morning',
+        logDay(
           'system',
           `状态特质结算：${parts.join('，')}。`,
         )
       }
       for (const t of traitResult.expired) {
-        log(
-          newDay,
-          'morning',
+        logDay(
           'system',
           `状态特质【${t.name}】已过期失效。`,
         )
@@ -3107,7 +3201,7 @@ export function useGame(initialSetup?: StartSetup) {
         traitResult.stats,
       )
       for (const insuranceLog of insuranceRenewal.logs) {
-        log(newDay, 'morning', 'system', insuranceLog)
+        logDay('system', insuranceLog)
       }
 
       // CareerEngine 每日发酵结算
@@ -3144,9 +3238,7 @@ export function useGame(initialSetup?: StartSetup) {
             careerStressDelta += result.playerDelta.stress ?? 0
             platformCareerDelta[platformId].revenue += result.project.stats.totalRevenue - project.stats.totalRevenue
             platformCareerDelta[platformId].fans += result.project.stats.totalFansGained - project.stats.totalFansGained
-            result.logs.forEach((text) =>
-              log(newDay, 'morning', 'info', text),
-            )
+            result.logs.forEach((text) => logDay('info', text))
           } else {
             ticked.push(project)
           }
@@ -3161,9 +3253,7 @@ export function useGame(initialSetup?: StartSetup) {
       )
       if (marketTrend.decayDays <= 0) {
         marketTrend = generateMarketTrend(newDay)
-        log(
-          newDay,
-          'morning',
+        logDay(
           'system',
           `网文圈风向变了：本月流行【${marketTrend.name}】，相关题材与标签更容易获得流量扶持。`,
         )
@@ -3176,23 +3266,73 @@ export function useGame(initialSetup?: StartSetup) {
           p.stage !== 'COMPLETED' &&
           p.stage !== 'ABANDONED',
       )
-      const platformResult = simulatePlatformDaily(
-        state.platformEcosystem.npcs,
-        activeWriterProject,
-        state.unlockedMemes,
-        state.platformEcosystem.memeTrends,
-        newDay,
-        undefined,
-        {
-          interactions: state.platformEcosystem.interactions,
-          rumors: state.platformEcosystem.rumors,
-        },
-      )
+      const platformStep: PlatformDailyStepResult = runPlatformDailyStep({
+        runtime:
+          candidateRuntimeRef.current !== null && platformEcosystemV3 !== null
+            ? {
+                kind: 'candidate-v3',
+                ecosystem: platformEcosystemV3,
+                rng: candidateRuntimeRef.current.rng,
+                activeTargetPerPlatform:
+                  candidateRuntimeRef.current.activeTargetPerPlatform,
+                interactionRetentionLimit:
+                  candidateRuntimeRef.current.interactionRetentionLimit,
+                rumorRetentionLimit:
+                  candidateRuntimeRef.current.rumorRetentionLimit,
+              }
+            : { kind: 'v2', ecosystem: state.platformEcosystem },
+        playerProject: activeWriterProject,
+        unlockedMemes: state.unlockedMemes,
+        day: newDay,
+      })
+
+      // 入口校验或模拟诊断失败：不提交任何经济结算、日志、事件与日期变化，
+      // 也不安排自动保存；世界身份、Session、runId 保持不变。
+      // 注意：随机数若在失败前已被消耗，无法回滚全局 Math.random 状态，
+      // 重试会重新消耗随机数，失败日期不会被静默推进。
+      if (!platformStep.ok) {
+        setPlatformDailyFailure({
+          day: newDay,
+          reason: platformStep.reason,
+          issues: platformStep.issues,
+        })
+        return
+      }
+      setPlatformDailyFailure(null)
+
+      // 成功提交点：此后才请求自动保存，并一次性提交本批次日志
+      requestAutoSave(requestIdentity)
+      if (pendingDayLogs.length > 0) {
+        const committedDayLogs: LogEntry[] = pendingDayLogs.map((draft) => ({
+          id: logIdSeed++,
+          day: draft.day,
+          slot: draft.slot,
+          kind: draft.kind,
+          text: draft.text,
+        }))
+        setLogs((prev) => [...prev, ...committedDayLogs])
+      }
+
+      // 生态结果统一应用：所有提前返回分支都共用这一份结果。
+      // - v2：使用「追加当日记录 + 截断」后的新生态；
+      // - v3 候选：直接接管引擎返回的完整生态（互动与传闻已在引擎内截断，
+      //   不得再次追加同一批当日记录），v2 NPC 数组不参与运行也不被更新。
+      const nextPlatformEcosystem: PlatformEcosystemState =
+        platformStep.kind === 'v2'
+          ? platformStep.nextEcosystem
+          : state.platformEcosystem
+      if (platformStep.kind === 'candidate-v3') {
+        setPlatformEcosystemV3(platformStep.ecosystem)
+      }
 
       // 把 NPC 互动和梗传播效果应用到玩家当前作品
       if (activeWriterProject) {
-        let wp = { ...activeWriterProject }
-        for (const interaction of platformResult.interactions) {
+        let wp: WriterProject = {
+          ...activeWriterProject,
+          metrics: { ...activeWriterProject.metrics },
+          stats: { ...activeWriterProject.stats },
+        }
+        for (const interaction of platformStep.interactions) {
           if (interaction.effect?.hype) {
             wp.metrics.currentHype = clampTo(
               wp.metrics.currentHype + interaction.effect.hype,
@@ -3215,10 +3355,11 @@ export function useGame(initialSetup?: StartSetup) {
             )
           }
         }
-        // 梗传播带来的热度加成
-        const memeHypeBoost = platformResult.memeTrends
-          .filter((t) => t.platformId === wp.platformId)
-          .reduce((sum, t) => sum + t.heat * 0.05, 0)
+        // 梗传播带来的热度加成：同平台趋势热度 × 0.05 的累计（唯一口径，不叠加 playerHypeBoost）
+        const memeHypeBoost = computeMemeHypeBoost(
+          platformStep.memeTrends,
+          wp.platformId,
+        )
         if (memeHypeBoost > 0) {
           wp.metrics.currentHype = clampTo(
             wp.metrics.currentHype + memeHypeBoost,
@@ -3232,13 +3373,11 @@ export function useGame(initialSetup?: StartSetup) {
         )
       }
 
-      platformResult.logs.forEach((text) =>
-        log(newDay, 'morning', 'info', text),
-      )
-      platformResult.interactions.forEach((interaction) =>
+      platformStep.logs.forEach((text) => log(newDay, 'morning', 'info', text))
+      platformStep.interactions.forEach((interaction) =>
         log(newDay, 'morning', 'event', interaction.text),
       )
-      platformResult.rumors.forEach((rumor) =>
+      platformStep.rumors.forEach((rumor) =>
         log(newDay, 'morning', rumor.involvesPlayer ? 'event' : 'info', rumor.text),
       )
 
@@ -3406,19 +3545,7 @@ export function useGame(initialSetup?: StartSetup) {
             ...state.newUnlockedAchievementIds,
             ...newAchievementIds,
           ],
-          platformEcosystem: {
-            npcs: platformResult.updatedNpcs,
-            leaderboards: platformResult.updatedLeaderboards,
-            rumors: [
-              ...state.platformEcosystem.rumors,
-              ...platformResult.rumors,
-            ].slice(-20),
-            interactions: [
-              ...state.platformEcosystem.interactions,
-              ...platformResult.interactions,
-            ].slice(-30),
-            memeTrends: platformResult.memeTrends,
-          },
+          platformEcosystem: nextPlatformEcosystem,
           marketTrend,
           leaveTokens:
             newDay % 7 === 1
@@ -3458,19 +3585,7 @@ export function useGame(initialSetup?: StartSetup) {
           ...state.newUnlockedAchievementIds,
           ...newAchievementIds,
         ],
-        platformEcosystem: {
-          npcs: platformResult.updatedNpcs,
-          leaderboards: platformResult.updatedLeaderboards,
-          rumors: [
-            ...state.platformEcosystem.rumors,
-            ...platformResult.rumors,
-          ].slice(-20),
-          interactions: [
-            ...state.platformEcosystem.interactions,
-            ...platformResult.interactions,
-          ].slice(-30),
-          memeTrends: platformResult.memeTrends,
-        },
+        platformEcosystem: nextPlatformEcosystem,
         marketTrend,
         leaveTokens:
           newDay % 7 === 1
@@ -3552,9 +3667,11 @@ export function useGame(initialSetup?: StartSetup) {
       return
     }
 
+    // 非跨日路径（时段推进）同样会修改状态：在此请求自动保存
+    requestAutoSave(requestIdentity)
     log(state.day, next, 'info', `进入${SLOT_LABEL[next]}时段。`)
     setState({ ...state, slot: next, actedThisSlot: false })
-  }, [state, log, logs])
+  }, [state, log, logs, platformEcosystemV3])
 
   // 当前阶段（解析后）
   const currentStep: EventStep | null = useMemo(() => {
@@ -3736,6 +3853,10 @@ export function useGame(initialSetup?: StartSetup) {
     runId,
     // 启动状态
     bootStatus,
+    // P3-B1-B3c：平台运行链类型 / 候选 v3 生态 / 失败日结记录（正式 v2 模式下后两者恒为 null）
+    platformRuntimeKind,
+    platformEcosystemV3,
+    platformDailyFailure,
     // W1-D3-A 运行时身份（只读，供会话隔离校验与测试）
     runtimeWorldId: worldId,
     runtimeSessionId: sessionId,

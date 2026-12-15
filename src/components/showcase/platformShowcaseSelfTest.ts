@@ -1078,5 +1078,215 @@ section('K. 展示键唯一性与确定性')
   )
 }
 
+/* ============================================================
+ * L. B3b 遗留缺陷修正：实体身份 / 唯一性判定 / 渲染键分离
+ * ============================================================ */
+
+section('L. 实体身份、唯一性判定与渲染键分离（B3b 遗留缺陷）')
+
+{
+  // 复现问题 A：两本 ID 均为 x 的作品 + 一本真实编号为 x#1 的作品
+  const books = [
+    makeBookV3({
+      id: 'x',
+      authorId: 'npc_la',
+      publishedPenName: '作者甲',
+      title: '编号作品 A',
+      wordCount: 300_000,
+    }),
+    makeBookV3({
+      id: 'x',
+      authorId: 'npc_lb',
+      publishedPenName: '作者乙',
+      title: '编号作品 B',
+      wordCount: 200_000,
+    }),
+    makeBookV3({
+      id: 'x#1',
+      authorId: 'npc_lc',
+      publishedPenName: '作者丙',
+      title: '井号编号作品',
+      wordCount: 100_000,
+    }),
+  ]
+  const source = createShowcaseSourceV3(makeEcosystemV3({ books }))
+  const shelf = getShowcaseShelfBooks(source, 'ZHONGDIAN', [])
+
+  assertEqual(
+    shelf.map((book) => book.key),
+    ['npc-x#1', 'npc-x#2', 'npc-x##1'],
+    'L1 真实编号 x#1 与重复编号 x 的序号段不再碰撞',
+  )
+  assert(
+    allKeysUnique(shelf.map((book) => book.key)),
+    'L2 三本作品（含井号编号）的展示键互不相同',
+  )
+  assertEqual(
+    shelf.map((book) => book.entityId),
+    ['x', 'x', 'x#1'],
+    'L3 展示键修正不重编号、不删除原始记录，实体 ID 保持原值',
+  )
+}
+
+{
+  // 复现问题 A 的悬空引用：只有两本 ID 为 x 的作品，榜单引用不存在的 x#1
+  const books = [
+    makeBookV3({ id: 'x', authorId: 'npc_la', publishedPenName: '作者甲', title: '编号作品 A', wordCount: 300_000 }),
+    makeBookV3({ id: 'x', authorId: 'npc_lb', publishedPenName: '作者乙', title: '编号作品 B', wordCount: 200_000 }),
+  ]
+  const board = makeLeaderboardV3('ZHONGDIAN', 'READING', 9, [
+    makeLeaderboardV3Entry('npc', 'x#1', 1, { title: '悬空引用', author: '悬空作者' }),
+    makeLeaderboardV3Entry('npc', 'x', 2, { title: '编号作品 A', author: '作者甲' }),
+  ])
+  const source = createShowcaseSourceV3(
+    makeEcosystemV3({ books, leaderboards: [board] }),
+  )
+  const shelf = getShowcaseShelfBooks(source, 'ZHONGDIAN', [])
+  const view = getShowcaseBoards(source, 'ZHONGDIAN', { publicBooks: shelf })[0]
+
+  assertEqual(
+    view.entries.map((entry) => entry.id),
+    [],
+    'L4 悬空引用 x#1 不再错误命中重复编号 x 的其中一本作品',
+  )
+  assertEqual(
+    getShowcaseBoards(source, 'ZHONGDIAN')[0].entries.map((entry) => entry.id),
+    ['x#1', 'x'],
+    'L5 面板仍原样展示引擎榜单条目（不隐藏、不改写原始编号）',
+  )
+}
+
+{
+  // 复现问题 B：同一世界跨平台重复编号
+  const books = [
+    makeBookV3({
+      id: 'x',
+      platformId: 'ZHONGDIAN',
+      authorId: 'npc_za',
+      publishedPenName: '站内作者',
+      title: '站内作品',
+      wordCount: 200_000,
+    }),
+    makeBookV3({
+      id: 'x',
+      platformId: 'KUAIYUE',
+      authorId: 'npc_kb',
+      publishedPenName: '他站作者',
+      title: '他站作品',
+      wordCount: 300_000,
+    }),
+  ]
+  const board = makeLeaderboardV3('ZHONGDIAN', 'READING', 10, [
+    makeLeaderboardV3Entry('npc', 'x', 1, { title: '站内作品', author: '站内作者' }),
+  ])
+  const source = createShowcaseSourceV3(
+    makeEcosystemV3({ books, leaderboards: [board] }),
+  )
+  const zdShelf = getShowcaseShelfBooks(source, 'ZHONGDIAN', [])
+  const kyShelf = getShowcaseShelfBooks(source, 'KUAIYUE', [])
+  const zdView = getShowcaseBoards(source, 'ZHONGDIAN', {
+    publicBooks: zdShelf,
+  })[0]
+
+  assert(
+    zdShelf.length === 1 &&
+      kyShelf.length === 1 &&
+      zdShelf[0].entityId === 'x' &&
+      kyShelf[0].entityId === 'x' &&
+      zdShelf[0].title === '站内作品' &&
+      kyShelf[0].title === '他站作品',
+    'L6 跨平台同编号作品仍按平台各自展示，编号与归属原样保留',
+  )
+  assertEqual(
+    [zdShelf[0].key, kyShelf[0].key],
+    ['npc-x#1', 'npc-x#1'],
+    'L7 跨平台重复编号被识别为重复（序号在各自平台内从 1 开始）',
+  )
+  assertEqual(
+    zdView.entries.length,
+    0,
+    'L8 跨平台重复编号的榜单条目不取首次匹配建立作品链接',
+  )
+  assertEqual(
+    getShowcaseWorks(source, 'ZHONGDIAN').map((work) => work.key),
+    ['npc-x#1'],
+    'L9 生态面板同行作品同样按世界范围唯一性判定',
+  )
+}
+
+{
+  // 玩家项目同类边界：重复玩家编号 + 真实井号编号 + 与 NPC 作品同编号
+  const projects = [
+    makePlayerProjectFixture({
+      id: 'p',
+      platformId: 'ZHONGDIAN',
+      title: '玩家编号作品 A',
+      stage: 'SERIALIZING',
+      dayLaunched: 2,
+      wordCount: 300_000,
+    }),
+    makePlayerProjectFixture({
+      id: 'p',
+      platformId: 'KUAIYUE',
+      title: '玩家他站作品',
+      stage: 'SERIALIZING',
+      dayLaunched: 2,
+      wordCount: 200_000,
+    }),
+    makePlayerProjectFixture({
+      id: 'p#1',
+      platformId: 'ZHONGDIAN',
+      title: '玩家井号编号作品',
+      stage: 'SERIALIZING',
+      dayLaunched: 3,
+      wordCount: 100_000,
+    }),
+  ]
+  const books = [
+    makeBookV3({
+      id: 'p#1',
+      authorId: 'npc_pa',
+      publishedPenName: 'NPC 井号作者',
+      title: 'NPC 井号编号作品',
+      wordCount: 50_000,
+    }),
+  ]
+  const board = makeLeaderboardV3('ZHONGDIAN', 'READING', 11, [
+    makeLeaderboardV3Entry('player', 'p', 1, { title: '玩家编号作品 A', author: '你' }),
+    makeLeaderboardV3Entry('player', 'p#1', 2, { title: '玩家井号编号作品', author: '你' }),
+    makeLeaderboardV3Entry('npc', 'p#1', 3, { title: 'NPC 井号编号作品', author: 'NPC 井号作者' }),
+  ])
+  const source = createShowcaseSourceV3(
+    makeEcosystemV3({ books, leaderboards: [board] }),
+  )
+  const shelf = getShowcaseShelfBooks(source, 'ZHONGDIAN', projects)
+  const view = getShowcaseBoards(source, 'ZHONGDIAN', {
+    publicBooks: shelf,
+    projects,
+  })[0]
+
+  assertEqual(
+    shelf.map((book) => [book.entityType, book.key]),
+    [
+      ['player', 'project-p#1'],
+      ['player', 'project-p##1'],
+      ['npc', 'npc-p##1'],
+    ],
+    'L10 玩家项目与 NPC 作品各自的重复编号与井号编号都不产生展示键碰撞',
+  )
+  assert(
+    allKeysUnique(shelf.map((book) => book.key)),
+    'L11 玩家项目与 NPC 作品即使同编号也通过类型前缀与转义区分',
+  )
+  assertEqual(
+    view.entries.map((entry) => [entry.type, entry.id]),
+    [
+      ['player', 'p#1'],
+      ['npc', 'p#1'],
+    ],
+    'L12 跨平台重复的玩家编号不建立链接；唯一编号（含井号）仍正常反查',
+  )
+}
+
 console.log(`\n=== P3-B1-B3b 展示适配层专项：${passed} 通过，${failed} 失败 ===`)
 if (failed > 0) process.exitCode = 1

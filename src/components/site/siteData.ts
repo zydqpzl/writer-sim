@@ -88,10 +88,12 @@ export function getSiteLeaderboards(
   leaderboards: readonly Leaderboard[],
   platformId: NovelPlatformId,
   siteBooks: readonly SiteBook[],
+  projects?: readonly CareerProject[],
 ): ShowcaseBoard[] {
   return getShowcaseBoards(createShowcaseSourceV2({ leaderboards }), platformId, {
     publicBooks: siteBooks,
     order: SITE_BOARD_ORDER,
+    projects,
   })
 }
 

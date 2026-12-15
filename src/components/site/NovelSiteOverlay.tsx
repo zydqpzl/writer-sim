@@ -39,6 +39,8 @@ export default function NovelSiteOverlay({
   const siteLeaderboards = getShowcaseBoards(source, 'ZHONGDIAN', {
     publicBooks: books,
     order: SITE_BOARD_ORDER,
+    // 传入全部玩家项目：跨平台重复编号不建立作品链接
+    projects,
   })
   const siteRumors = getShowcaseRumors(source, 'ZHONGDIAN')
 

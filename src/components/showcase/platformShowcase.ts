@@ -248,6 +248,18 @@ function countIds(ids: readonly string[]): Map<string, number> {
   return counts
 }
 
+/**
+ * 展示键中的实体编号转义：只转义键分隔符 `#`。
+ *
+ * 真实实体编号允许包含 `#`、数字及其他分隔符（不重编号、不删除），
+ * 而重复编号需要追加 `#序号`。若不转义，真实编号 `x#1` 会与重复编号 `x` 的
+ * 第一条第 `npc-x#1` 展示键碰撞，因此编号内的 `#` 一律写成 `##`：
+ * 展示键里未被转义的 `#` 只可能来自「序号」段，两类编号永不互撞。
+ */
+function encodeKeyId(id: string): string {
+  return id.replace(/#/g, '##')
+}
+
 /** 展示键；同一 ID 重复出现时全部追加序号，避免歧义编号被首次匹配命中 */
 function shelfKeyOf(
   prefix: 'project' | 'npc',
@@ -255,12 +267,46 @@ function shelfKeyOf(
   ordinal: number,
   duplicated: boolean,
 ): string {
-  return duplicated ? `${prefix}-${id}#${ordinal}` : `${prefix}-${id}`
+  const encoded = encodeKeyId(id)
+  return duplicated ? `${prefix}-${encoded}#${ordinal}` : `${prefix}-${encoded}`
 }
 
-/** 榜单条目对应的公开作品键（与公开书架键规则一致） */
+/**
+ * 榜单条目的实体引用键：只用「条目类型 + 真实实体 ID」，不使用展示键。
+ *
+ * 展示键带有重复序号，不能反过来当实体引用使用；
+ * 反查时只有「世界范围内唯一」的实体才会被登记，歧义编号不建立链接。
+ */
+function entityRefKeyOf(type: ShowcaseEntityType, id: string): string {
+  return `${type}-${encodeKeyId(id)}`
+}
+
+/** 榜单条目对应的公开作品键（与公开书架键规则一致，仅用于唯一实体的反查） */
 function publicBookKeyOf(entry: ShowcaseRankEntry): string {
-  return entry.type === 'player' ? `project-${entry.id}` : `npc-${entry.id}`
+  return entityRefKeyOf(entry.type, entry.id)
+}
+
+/**
+ * 公开作品反查索引：以「类型 + 真实实体 ID」为键。
+ *
+ * 同一类型下出现重复编号（含跨平台）时该编号整体视为歧义并移除，
+ * 绝不保留首次匹配，也不会把展示键当作实体引用。
+ */
+function buildPublicBookRefIndex(
+  books: readonly ShowcaseShelfBook[],
+): Map<string, ShowcaseShelfBook> {
+  const index = new Map<string, ShowcaseShelfBook>()
+  const ambiguous = new Set<string>()
+  for (const book of books) {
+    const ref = entityRefKeyOf(book.entityType, book.entityId)
+    if (index.has(ref)) {
+      ambiguous.add(ref)
+      continue
+    }
+    index.set(ref, book)
+  }
+  for (const ref of ambiguous) index.delete(ref)
+  return index
 }
 
 /* ============================================================
@@ -401,7 +447,9 @@ export function getShowcaseShelfBooks(
   const platformProjects = writerProjects.filter(
     (project) => project.platformId === platformId,
   )
-  const projectCounts = countIds(platformProjects.map((project) => project.id))
+  // 唯一性判定在世界范围（全部玩家项目 / 全部 NPC 作品，含跨平台与未公开），
+  // 不能先按平台筛选再计数，否则跨平台的重复编号会被误判为唯一。
+  const projectCounts = countIds(writerProjects.map((project) => project.id))
   const projectOrdinals = new Map<string, number>()
 
   const mine: ShowcaseShelfBook[] = platformProjects
@@ -427,10 +475,10 @@ export function getShowcaseShelfBooks(
     })
     .sort((a, b) => b.wordCount - a.wordCount)
 
-  const platformWorks = collectNpcWorks(source).filter(
-    (work) => work.platformId === platformId,
-  )
-  const workCounts = countIds(platformWorks.map((work) => work.id))
+  const allWorks = collectNpcWorks(source)
+  // 同行作品编号同样在世界范围内判定唯一性（含其他平台与已完结作品）
+  const workCounts = countIds(allWorks.map((work) => work.id))
+  const platformWorks = allWorks.filter((work) => work.platformId === platformId)
   const workOrdinals = new Map<string, number>()
 
   const others: ShowcaseShelfBook[] = platformWorks
@@ -471,6 +519,43 @@ export interface ShowcaseBoardOptions {
   publicBooks?: readonly ShowcaseShelfBook[]
   /** 提供时按该顺序挑选榜单类型（网站固定展示顺序）；不提供时保持引擎顺序 */
   order?: readonly BoardType[]
+  /**
+   * 全部玩家项目（含未上架、非本站、已完结）。
+   *
+   * 提供时用于在世界范围内判定玩家侧编号唯一性：跨平台重复编号不建立作品链接。
+   * 不提供时退化为「公开作品内部去重」，不会凭空建立链接。
+   */
+  projects?: readonly CareerProject[]
+}
+
+/** 世界范围内出现多次的实体编号（按实体域分别统计，不按平台筛选） */
+interface ShowcaseEntityAmbiguity {
+  npcBookIds: ReadonlySet<string>
+  projectIds: ReadonlySet<string>
+}
+
+function collectDuplicatedIds(ids: readonly string[]): Set<string> {
+  const duplicated = new Set<string>()
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (seen.has(id)) duplicated.add(id)
+    seen.add(id)
+  }
+  return duplicated
+}
+
+function collectEntityAmbiguity(
+  source: PlatformShowcaseSource,
+  projects: readonly CareerProject[] | undefined,
+): ShowcaseEntityAmbiguity {
+  return {
+    npcBookIds: collectDuplicatedIds(
+      collectNpcWorks(source).map((work) => work.id),
+    ),
+    projectIds: collectDuplicatedIds(
+      (projects ?? []).filter(isWriterProject).map((project) => project.id),
+    ),
+  }
 }
 
 /**
@@ -498,7 +583,10 @@ export function getShowcaseBoards(
     : rawBoards
 
   const publicBooks = options.publicBooks
-    ? new Map(options.publicBooks.map((book) => [book.key, book]))
+    ? buildPublicBookRefIndex(options.publicBooks)
+    : null
+  const ambiguity = publicBooks
+    ? collectEntityAmbiguity(source, options.projects)
     : null
   const publishedPenNames =
     source.kind === 'v3'
@@ -516,7 +604,7 @@ export function getShowcaseBoards(
     const entries: ShowcaseRankEntry[] = []
 
     for (const entry of board.entries) {
-      const idKey = `${entry.type}-${entry.id}`
+      const idKey = `${entry.type}-${encodeKeyId(entry.id)}`
       const entryOrdinal = (entryOrdinals.get(idKey) ?? 0) + 1
       entryOrdinals.set(idKey, entryOrdinal)
 
@@ -530,7 +618,13 @@ export function getShowcaseBoards(
         author: entry.author,
       }
 
-      if (publicBooks) {
+      if (publicBooks && ambiguity) {
+        // 歧义编号（世界范围内重复）一律不建立作品链接，不取首次匹配
+        const ambiguous =
+          entry.type === 'player'
+            ? ambiguity.projectIds.has(entry.id)
+            : ambiguity.npcBookIds.has(entry.id)
+        if (ambiguous) continue
         const book = publicBooks.get(publicBookKeyOf(row))
         if (!book) continue
         // 公开网站的作者一律取公开作品上的真实署名
@@ -579,7 +673,7 @@ export function getShowcaseRumors(
     const ordinal = (ordinals.get(rumor.id) ?? 0) + 1
     ordinals.set(rumor.id, ordinal)
     return {
-      key: `rumor-${platformId}-${rumor.id}-${ordinal}`,
+      key: `rumor-${platformId}-${encodeKeyId(rumor.id)}-${ordinal}`,
       id: rumor.id,
       day: rumor.day,
       platformId: rumor.platformId,
@@ -606,10 +700,10 @@ export function getShowcaseWorks(
   platformId: NovelPlatformId,
   limit = 6,
 ): ShowcaseWorkRow[] {
-  const platformWorks = collectNpcWorks(source).filter(
-    (work) => work.platformId === platformId,
-  )
-  const counts = countIds(platformWorks.map((work) => work.id))
+  const allWorks = collectNpcWorks(source)
+  const platformWorks = allWorks.filter((work) => work.platformId === platformId)
+  // 唯一性判定在世界范围完成：跨平台同编号同样视为歧义
+  const counts = countIds(allWorks.map((work) => work.id))
   const ordinals = new Map<string, number>()
 
   return platformWorks
@@ -668,7 +762,7 @@ export function getShowcaseInteractions(
       ? (interaction as NPCInteractionV3).authorId
       : null
     return {
-      key: `interaction-${platformId}-${interaction.id}-${ordinal}`,
+      key: `interaction-${platformId}-${encodeKeyId(interaction.id)}-${ordinal}`,
       id: interaction.id,
       day: interaction.day,
       platformId: interaction.platformId,
@@ -701,7 +795,7 @@ export function getShowcaseMemeTrends(
       const ordinal = (ordinals.get(trend.memeId) ?? 0) + 1
       ordinals.set(trend.memeId, ordinal)
       return {
-        key: `meme-${platformId}-${trend.memeId}-${ordinal}`,
+        key: `meme-${platformId}-${encodeKeyId(trend.memeId)}-${ordinal}`,
         memeId: trend.memeId,
         memeName: trend.memeName,
         originBookTitle: trend.originBookTitle,
@@ -743,7 +837,7 @@ export function getShowcaseLegacyBoards(
 
     const entryOrdinals = new Map<string, number>()
     const entries = snapshot.raw.entries.map((entry) => {
-      const idKey = `${entry.type}-${entry.id}`
+      const idKey = `${entry.type}-${encodeKeyId(entry.id)}`
       const entryOrdinal = (entryOrdinals.get(idKey) ?? 0) + 1
       entryOrdinals.set(idKey, entryOrdinal)
       return {
