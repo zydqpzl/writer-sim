@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import CreationModal from './components/CreationModal'
 import DayActionPanel from './components/DayActionPanel'
 import WriterWorkModal from './components/WriterWorkModal'
@@ -9,6 +9,7 @@ import EventModal from './components/EventModal'
 import GameLog from './components/GameLog'
 import LegacySetupModal from './components/LegacySetupModal'
 import PlatformEcosystemPanel from './components/PlatformEcosystemPanel'
+import { createShowcaseSourceV2 } from './components/showcase/platformShowcase'
 import AchievementModal from './components/AchievementModal'
 import AuthorArchivePanel from './components/AuthorArchivePanel'
 import TopBar from './components/TopBar'
@@ -125,6 +126,20 @@ export default function App() {
   const activeProject = state.careerProjects.find(
     (p): p is WriterProject =>
       isWriterProject(p) && p.stage !== 'COMPLETED' && p.stage !== 'ABANDONED',
+  )
+
+  // P3-B1-B3b：正式运行仍使用 v2 生态；这里只把已有数据包成只读展示来源，
+  // 供网站与生态面板统一消费，不复制、不迁移、不写入任何状态。
+  const platformShowcase = useMemo(
+    () =>
+      createShowcaseSourceV2({
+        npcs: state.platformEcosystem.npcs,
+        leaderboards: state.platformEcosystem.leaderboards,
+        interactions: state.platformEcosystem.interactions,
+        memeTrends: state.platformEcosystem.memeTrends,
+        rumors: state.platformEcosystem.rumors,
+      }),
+    [state.platformEcosystem],
   )
 
   const [creationOpen, setCreationOpen] = useState(false)
@@ -1009,10 +1024,7 @@ export default function App() {
           <div className="flex h-full flex-col gap-4 overflow-hidden lg:col-span-3">
             <div className="flex-[55] min-h-0 overflow-hidden">
               <PlatformEcosystemPanel
-                npcs={state.platformEcosystem.npcs}
-                leaderboards={state.platformEcosystem.leaderboards}
-                interactions={state.platformEcosystem.interactions}
-                memeTrends={state.platformEcosystem.memeTrends}
+                source={platformShowcase}
                 activeProject={activeProject}
                 onOpenSite={setActiveSite}
               />
@@ -1029,10 +1041,8 @@ export default function App() {
         <NovelSiteOverlay
           platformId={activeSite}
           day={state.day}
-          npcs={state.platformEcosystem.npcs}
+          source={platformShowcase}
           projects={state.careerProjects}
-          leaderboards={state.platformEcosystem.leaderboards}
-          rumors={state.platformEcosystem.rumors}
           onClose={() => setActiveSite(null)}
         />
       )}

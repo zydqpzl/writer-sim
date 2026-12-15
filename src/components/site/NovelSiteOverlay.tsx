@@ -1,48 +1,46 @@
 // P3-A：独立小说网站场景容器
+// P3-B1-B3b：数据来源改为只读展示适配层，同时支持 v2 与 v3 生态。
 // 全屏覆盖层，层级低于游戏内必须优先处理的弹窗（z-50），
 // 不卸载 useGame、不初始化任何游戏状态、不写入存档。
 import { PLATFORMS } from '../../data/platforms'
 import type { CareerProject } from '../../types/career'
-import type {
-  Leaderboard,
-  NPCCreator,
-  NovelPlatformId,
-  PlatformRumor,
-} from '../../types/platform'
+import type { NovelPlatformId } from '../../types/platform'
+import {
+  getShowcaseBoards,
+  getShowcaseRumors,
+  getShowcaseShelfBooks,
+} from '../showcase/platformShowcase'
+import type { PlatformShowcaseSource } from '../showcase/platformShowcase'
 import SiteHeader from './SiteHeader'
 import ZhongdianHomePage from './ZhongdianHomePage'
-import {
-  getSiteBooks,
-  getSiteLeaderboards,
-  getSiteRumors,
-} from './siteData'
+import { SITE_BOARD_ORDER } from './siteData'
 
 interface NovelSiteOverlayProps {
   platformId: NovelPlatformId
   day: number
-  npcs: NPCCreator[]
-  projects: CareerProject[]
-  leaderboards: Leaderboard[]
-  rumors: PlatformRumor[]
+  /** v2 或 v3 的平台生态只读来源 */
+  source: PlatformShowcaseSource
+  projects: readonly CareerProject[]
   onClose: () => void
 }
 
 export default function NovelSiteOverlay({
   platformId,
   day,
-  npcs,
+  source,
   projects,
-  leaderboards,
-  rumors,
   onClose,
 }: NovelSiteOverlayProps) {
   // P3-A 只提供书盟中文网的独立站点
   if (platformId !== 'ZHONGDIAN') return null
 
   const platform = PLATFORMS.ZHONGDIAN
-  const books = getSiteBooks('ZHONGDIAN', npcs, projects)
-  const siteLeaderboards = getSiteLeaderboards(leaderboards, 'ZHONGDIAN', books)
-  const siteRumors = getSiteRumors(rumors, 'ZHONGDIAN')
+  const books = getShowcaseShelfBooks(source, 'ZHONGDIAN', projects)
+  const siteLeaderboards = getShowcaseBoards(source, 'ZHONGDIAN', {
+    publicBooks: books,
+    order: SITE_BOARD_ORDER,
+  })
+  const siteRumors = getShowcaseRumors(source, 'ZHONGDIAN')
 
   return (
     <div

@@ -1,10 +1,10 @@
 // P3-A：榜单预览
-// 只消费既有 Leaderboard 数据，保持引擎给出的 rank 与顺序；不展示 score。
-import type { Leaderboard } from '../../types/platform'
+// P3-B1-B3b：消费展示适配层榜单，保持引擎给出的 rank 与顺序；不展示 score。
+import type { ShowcaseBoard } from '../showcase/platformShowcase'
 import { SITE_BOARD_HINTS, SITE_BOARD_TITLES } from './siteData'
 
 interface LeaderboardPreviewProps {
-  leaderboards: Leaderboard[]
+  leaderboards: ShowcaseBoard[]
 }
 
 export default function LeaderboardPreview({
@@ -22,7 +22,7 @@ export default function LeaderboardPreview({
     <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
       {leaderboards.map((board) => (
         <section
-          key={board.boardType}
+          key={board.key}
           className="min-w-0 rounded-lg border border-[#e2dccd] bg-white/85 p-2.5"
           data-testid="site-leaderboard"
         >
@@ -41,7 +41,7 @@ export default function LeaderboardPreview({
           <ol className="mt-1.5 space-y-0.5">
             {board.entries.slice(0, 10).map((entry) => (
               <li
-                key={`${board.boardType}-${entry.id}`}
+                key={entry.key}
                 data-testid="site-rank-row"
                 data-rank={entry.rank}
                 className="flex min-w-0 items-center gap-1.5 text-[11px] leading-5"

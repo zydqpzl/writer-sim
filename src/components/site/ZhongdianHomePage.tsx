@@ -1,16 +1,20 @@
 // P3-A：书盟中文网首页
+// P3-B1-B3b：消费展示适配层输出的书 / 榜单 / 动态视图模型。
 // 全部内容来自既有运行时数据；无数据时展示空状态，不使用演示数据填充。
-import type { Leaderboard, PlatformRumor } from '../../types/platform'
 import BookCard from './BookCard'
 import LeaderboardPreview from './LeaderboardPreview'
-import type { SiteBook } from './siteData'
+import type {
+  ShowcaseBoard,
+  ShowcaseRumor,
+  ShowcaseShelfBook,
+} from '../showcase/platformShowcase'
 
 interface ZhongdianHomePageProps {
   tagline: string
   day: number
-  books: SiteBook[]
-  leaderboards: Leaderboard[]
-  rumors: PlatformRumor[]
+  books: ShowcaseShelfBook[]
+  leaderboards: ShowcaseBoard[]
+  rumors: ShowcaseRumor[]
 }
 
 export default function ZhongdianHomePage({
@@ -94,7 +98,7 @@ export default function ZhongdianHomePage({
           <ul className="flex flex-col gap-1.5">
             {rumors.map((rumor) => (
               <li
-                key={rumor.id}
+                key={rumor.key}
                 className="flex min-w-0 items-start gap-2 rounded-lg border border-[#e2dccd] bg-white/85 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-600"
                 data-testid="site-rumor"
               >
