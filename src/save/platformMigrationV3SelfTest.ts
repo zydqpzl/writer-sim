@@ -1310,7 +1310,7 @@ section('12.1 互动身份一致性与 bookRef 语义')
     assert(result.valid, 'bookRef 指向发起者本人作品时通过')
   }
 
-  // 未归属互动不强制 bookRef 属于任何人（无法推断发起者）
+  // 未归属互动不得携带任何作品引用：作品有真实作者，允许挂靠会形成间接身份归属
   {
     const save = clone(identityBase)
     save.state.platformEcosystem.interactions[0].attribution = 'DANGLING'
@@ -1320,7 +1320,53 @@ section('12.1 互动身份一致性与 bookRef 语义')
       bookId: save.state.platformEcosystem.books[1].id,
     }
     const result = validateGameSaveV3(save)
-    assert(result.valid, '未归属互动的 bookRef 只校验作品存在，不强制归属')
+    assert(
+      !result.valid && hasErrorOn(result, 'interactions[0].bookRef'),
+      'DANGLING 互动不得携带有效 bookRef',
+    )
+  }
+
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].attribution = 'AMBIGUOUS_DUPLICATE'
+    save.state.platformEcosystem.interactions[0].authorId = null
+    save.state.platformEcosystem.interactions[0].npcId = 'npc_legacy_dup'
+    save.state.platformEcosystem.interactions[0].bookRef = {
+      bookId: save.state.platformEcosystem.books[0].id,
+    }
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'interactions[0].bookRef'),
+      'AMBIGUOUS_DUPLICATE 互动不得携带有效 bookRef',
+    )
+  }
+
+  // 未归属互动在不携带 bookRef 时正常通过，旧互动无需补造作品引用
+  {
+    const dangling = clone(identityBase)
+    dangling.state.platformEcosystem.interactions[0].attribution = 'DANGLING'
+    dangling.state.platformEcosystem.interactions[0].authorId = null
+    dangling.state.platformEcosystem.interactions[0].npcId = 'npc_legacy_only'
+    assert(
+      validateGameSaveV3(dangling).valid,
+      'DANGLING 互动不带 bookRef 时通过',
+    )
+
+    const ambiguous = clone(identityBase)
+    ambiguous.state.platformEcosystem.interactions[0].attribution = 'AMBIGUOUS_DUPLICATE'
+    ambiguous.state.platformEcosystem.interactions[0].authorId = null
+    ambiguous.state.platformEcosystem.interactions[0].npcId = 'npc_legacy_dup'
+    assert(
+      validateGameSaveV3(ambiguous).valid,
+      'AMBIGUOUS_DUPLICATE 互动不带 bookRef 时通过',
+    )
+
+    const plainAUTHOR = clone(identityBase)
+    assert(
+      plainAUTHOR.state.platformEcosystem.interactions[0].bookRef === undefined &&
+        validateGameSaveV3(plainAUTHOR).valid,
+      'AUTHOR 互动允许不带 bookRef',
+    )
   }
 
   // bookRef 结构非法

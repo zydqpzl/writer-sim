@@ -893,6 +893,14 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     }
     if (interaction.bookRef !== undefined) {
       const bookId = interaction.bookRef.bookId
+      if (interaction.attribution !== 'AUTHOR') {
+        // 未归属互动不得携带作品引用：作品有真实作者，允许挂靠会形成间接身份归属。
+        errors.push({
+          path: `${path}.bookRef`,
+          message: `${interaction.attribution} 未归属互动不得携带作品引用，不允许通过作品间接建立作者引用`,
+        })
+        continue
+      }
       const book = bookById.get(bookId)
       if (!book) {
         errors.push({

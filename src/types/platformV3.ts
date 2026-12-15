@@ -108,7 +108,9 @@ export interface BookRefV3 {
  * 互动中的 bookRef 语义（本轮固定为“发起互动一方自己的 NPC 作品”）：
  * - 它不指向玩家作品；玩家作品仍由榜单 player 条目引用。
  * - attribution 为 AUTHOR 时，被引用作品必须属于该 authorId。
- * - attribution 未归属时只能校验作品存在，不能推断发起者。
+ * - attribution 未归属（DANGLING / AMBIGUOUS_DUPLICATE）时禁止携带 bookRef：
+ *   作品一定有真实作者，允许未归属互动挂靠作品会形成间接身份归属。
+ * - bookRef 因此是可选项，旧互动不补造作品引用。
  */
 
 /**
