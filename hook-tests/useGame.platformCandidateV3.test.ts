@@ -40,6 +40,50 @@ defineGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
 defineGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
 defineGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
+/* ---------- localStorage 调用记录（证明候选生命周期不写入 / 不删除） ---------- */
+// 只代理读写方法，底层仍是同一个 JSDOM Storage，因此原始字节比较依然有效。
+const realStorage = dom.window.localStorage
+const storageWrites: string[] = []
+const storageDeletes: string[] = []
+const recordingStorage = {
+  getItem: (key: string) => realStorage.getItem(key),
+  setItem: (key: string, value: string) => {
+    storageWrites.push(key)
+    realStorage.setItem(key, value)
+  },
+  removeItem: (key: string) => {
+    storageDeletes.push(key)
+    realStorage.removeItem(key)
+  },
+  clear: () => realStorage.clear(),
+  key: (index: number) => realStorage.key(index),
+  get length() {
+    return realStorage.length
+  },
+}
+Object.defineProperty(dom.window, 'localStorage', {
+  value: recordingStorage,
+  configurable: true,
+})
+defineGlobal('localStorage', recordingStorage)
+
+function resetStorageLog(): void {
+  storageWrites.length = 0
+  storageDeletes.length = 0
+}
+
+/** 全部 key 的原始字节快照（不做任何解析） */
+function snapshotStorage(): Record<string, string> {
+  const snapshot: Record<string, string> = {}
+  for (let i = 0; i < realStorage.length; i++) {
+    const key = realStorage.key(i)
+    if (key === null) continue
+    const raw = realStorage.getItem(key)
+    snapshot[key] = raw === null ? '<null>' : raw
+  }
+  return snapshot
+}
+
 const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { act } = await import('react-dom/test-utils')
@@ -55,6 +99,9 @@ const { buildNewRunSnapshot } = await import('../src/save/newRunSnapshot')
 const { createDefaultLegacyProfile } = await import('../src/data/legacy')
 const { generateInitialNpcs } = await import('../src/engine/platformEngine')
 const { migrateV2ToV3 } = await import('../src/save/platformMigrationV3')
+const { simulatePlatformDailyV3 } = await import('../src/engine/platformEngineV3')
+const { worldSaveKeys, WORLD_REGISTRY_PRIMARY_KEY, WORLD_REGISTRY_TEMP_KEY } =
+  await import('../src/save/saveKeys')
 const {
   clone,
   createSeededRandom,
@@ -802,6 +849,21 @@ runFailingDay((ecosystem) => {
   const otherBook = ecosystem.books.find((book: any) => book.id !== author.activeBookId)
   author.activeBookId = otherBook.id
 }, '活跃作品指针指向他人作品')
+runFailingDay((ecosystem) => {
+  // 已归属互动：npcId 与 authorId 必须一致（B2 的 D2 规则，不存在可信身份映射）
+  const [first, second] = ecosystem.authors
+  ecosystem.interactions.push({
+    id: 'npcint_entry_bad_attribution',
+    day: 2,
+    platformId: 'ZHONGDIAN',
+    npcId: first.id,
+    npcName: first.penName,
+    type: 'PRAISE',
+    text: '注入的已归属互动：npcId 与 authorId 不一致',
+    authorId: second.id,
+    attribution: 'AUTHOR',
+  })
+}, '已归属互动 npcId 与 authorId 不一致')
 
 {
   // 正常候选日结不会把失败状态带入下一天
@@ -1142,6 +1204,409 @@ function keyWarnings(): string[] {
     hook.unmount()
   }
 }
+
+/* ============================================================
+ * I. 候选 v3 生命周期入口的存储隔离
+ * ============================================================ */
+
+section('I. 候选 v3 生命周期入口的存储隔离')
+
+/** useGame 内部对候选运行链的统一拒绝文案 */
+const CANDIDATE_REJECT_TEXT = '候选 v3 运行链不执行世界生命周期操作（P3-B1-B3c）'
+
+async function callAsync<T>(
+  hook: HookHandle,
+  fn: (current: any) => Promise<T>,
+): Promise<T> {
+  let result!: T
+  await act(async () => {
+    result = await fn(hook.current)
+  })
+  return result
+}
+
+/** 在启动完成后补齐临时档，确保主档 / 临时档 / 遗产 / 世界登记同时在场 */
+function seedTempSaveFiles(): void {
+  const keys = worldSaveKeys(WORLD_ID)
+  const primaryRaw = realStorage.getItem(keys.primary)
+  const legacyRaw = realStorage.getItem(keys.legacy)
+  if (primaryRaw !== null) realStorage.setItem(keys.temp, primaryRaw)
+  if (legacyRaw !== null) realStorage.setItem(keys.legacyTemp, legacyRaw)
+}
+
+interface LifecycleCase {
+  label: string
+  expectStatus: string
+  /** 结算用例必须先真实进入结局，否则只会覆盖 no_ending 分支 */
+  reachEnding: boolean
+  invoke: (hook: HookHandle) => Promise<any>
+}
+
+async function runCandidateLifecycleCase(testCase: LifecycleCase): Promise<void> {
+  const save = makeBaseSave({ abandonedBooks: 5 })
+  const ecosystem = makeCandidateEcosystem(save)
+  seedWorld(save)
+  const hook = mountHook({ candidatePlatformRuntimeV3: { ecosystem } })
+  try {
+    if (testCase.reachEnding) {
+      playDays(hook, 1)
+      assert(
+        hook.current.ending?.id === 'EUNUCH_PALACE',
+        `${testCase.label}：调用结算前已真实进入结局（EUNUCH_PALACE）`,
+      )
+    }
+
+    seedTempSaveFiles()
+    const keys = worldSaveKeys(WORLD_ID)
+    const beforeRaw = snapshotStorage()
+    const seededKeys = [
+      keys.primary,
+      keys.temp,
+      keys.legacy,
+      keys.legacyTemp,
+      WORLD_REGISTRY_PRIMARY_KEY,
+    ]
+    assert(
+      seededKeys.every((key) => typeof beforeRaw[key] === 'string'),
+      `${testCase.label}：操作前主档 / 临时档 / 遗产 / 世界登记数据均已就位`,
+    )
+
+    const beforeState = JSON.stringify(hook.current.state)
+    const beforeLogs = JSON.stringify(hook.current.logs)
+    const beforeEcosystem = JSON.stringify(hook.current.platformEcosystemV3)
+    const beforeWorldId = hook.current.runtimeWorldId
+    const beforeSessionId = hook.current.runtimeSessionId
+    const beforeRunId = hook.current.runId
+    const beforeBootStatus = hook.current.bootStatus
+    const beforeLegacy = realStorage.getItem(keys.legacy)
+
+    resetStorageLog()
+    const result = await testCase.invoke(hook)
+
+    assert(
+      result.status === testCase.expectStatus &&
+        result.error === CANDIDATE_REJECT_TEXT,
+      `${testCase.label}：候选模式提前拒绝（status=${testCase.expectStatus}）`,
+    )
+    assert(
+      storageWrites.length === 0 && storageDeletes.length === 0,
+      `${testCase.label}：没有任何写入 / 删除调用（写入 ${storageWrites.length}，删除 ${storageDeletes.length}）`,
+    )
+    const afterRaw = snapshotStorage()
+    const changedKeys = Object.keys({ ...beforeRaw, ...afterRaw }).filter(
+      (key) => beforeRaw[key] !== afterRaw[key],
+    )
+    assert(
+      changedKeys.length === 0,
+      `${testCase.label}：全部存储 key 原始字节不变${
+        changedKeys.length > 0 ? `（变化：${changedKeys.join('、')}）` : ''
+      }`,
+    )
+    assert(
+      JSON.stringify(hook.current.state) === beforeState &&
+        JSON.stringify(hook.current.logs) === beforeLogs,
+      `${testCase.label}：游戏状态与经济、日期、日志保持原样`,
+    )
+    assert(
+      JSON.stringify(hook.current.platformEcosystemV3) === beforeEcosystem,
+      `${testCase.label}：候选生态保持原样（未被提交或替换）`,
+    )
+    assert(
+      hook.current.runtimeWorldId === beforeWorldId &&
+        hook.current.runtimeSessionId === beforeSessionId &&
+        hook.current.runId === beforeRunId &&
+        hook.current.bootStatus === beforeBootStatus &&
+        realStorage.getItem(keys.legacy) === beforeLegacy,
+      `${testCase.label}：世界身份、Session、runId、启动状态与遗产档案未改变`,
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+await runCandidateLifecycleCase({
+  label: 'I-restart',
+  expectStatus: 'save_error',
+  reachEnding: false,
+  invoke: (hook) => Promise.resolve(hook.current.restart()),
+})
+await runCandidateLifecycleCase({
+  label: 'I-dismissSaveError',
+  expectStatus: 'error',
+  reachEnding: false,
+  invoke: (hook) => Promise.resolve(hook.current.dismissSaveError()),
+})
+await runCandidateLifecycleCase({
+  label: 'I-settleEnding',
+  expectStatus: 'save_error',
+  reachEnding: true,
+  invoke: (hook) => Promise.resolve(hook.current.settleEnding(null)),
+})
+await runCandidateLifecycleCase({
+  label: 'I-createWorld',
+  expectStatus: 'blocked',
+  reachEnding: false,
+  invoke: async (hook) => {
+    const result = await hook.current.createWorld({})
+    assert(
+      result.code === 'not_eligible',
+      'I-createWorld：拒绝码为 not_eligible（不改动世界登记）',
+    )
+    return result
+  },
+})
+
+/* ============================================================
+ * J. 候选启动与刷新不迁移、不写存储
+ * ============================================================ */
+
+section('J. 候选启动与刷新不迁移、不写存储')
+
+{
+  const save = makeBaseSave()
+  const ecosystem = makeCandidateEcosystem(save)
+  seedWorld(save)
+  const beforeRaw = snapshotStorage()
+  resetStorageLog()
+
+  const hook = mountHook({ candidatePlatformRuntimeV3: { ecosystem } })
+  try {
+    assert(
+      hook.current.bootStatus === 'restored',
+      'J1 候选启动正常恢复世界存档',
+    )
+    assert(
+      hook.current.platformEcosystemV3 === ecosystem,
+      'J2 启动不执行 v2→v3 迁移：候选生态就是注入对象本身',
+    )
+    assert(
+      hook.current.state.platformEcosystem.npcs.length === 0 &&
+        hook.current.state.platformEcosystem.leaderboards.length === 0 &&
+        hook.current.state.platformEcosystem.interactions.length === 0 &&
+        hook.current.state.platformEcosystem.rumors.length === 0,
+      'J3 正式 GameState 平台生态仍为空壳占位（不承载第二份经营数据）',
+    )
+    assert(
+      storageWrites.length === 0 && storageDeletes.length === 0,
+      `J4 候选启动过程没有任何写入 / 删除（写入 ${storageWrites.length}，删除 ${storageDeletes.length}）`,
+    )
+
+    resetStorageLog()
+    hook.call((current) => current.refreshWorldBoot())
+
+    assert(
+      storageWrites.length === 0 && storageDeletes.length === 0,
+      `J5 候选刷新启动没有任何写入 / 删除（写入 ${storageWrites.length}，删除 ${storageDeletes.length}）`,
+    )
+    const afterRaw = snapshotStorage()
+    const changedKeys = Object.keys({ ...beforeRaw, ...afterRaw }).filter(
+      (key) => beforeRaw[key] !== afterRaw[key],
+    )
+    assert(
+      changedKeys.length === 0,
+      `J6 启动与刷新后全部存储原始字节不变${
+        changedKeys.length > 0 ? `（变化：${changedKeys.join('、')}）` : ''
+      }`,
+    )
+    assert(
+      hook.current.platformEcosystemV3 === ecosystem,
+      'J7 刷新启动同样不迁移候选生态（引用未变）',
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+/* ============================================================
+ * K. 正式 v2 生命周期回归（未被候选隔离破坏）
+ * ============================================================ */
+
+section('K. 正式 v2 生命周期回归')
+
+{
+  const save = makeBaseSave()
+  seedWorld(save)
+  const hook = mountHook()
+  try {
+    const result = hook.call((current) => current.restart())
+    assert(result.status === 'started', 'K1 v2 restart 正常开始新人生')
+    assert(
+      hook.current.bootStatus === 'new_game' && hook.current.state.day === 1,
+      'K2 v2 restart 后启动状态为新局且日期回到第 1 天',
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+{
+  const save = makeBaseSave()
+  seedWorld(save)
+  const keys = worldSaveKeys(WORLD_ID)
+  const hook = mountHook()
+  try {
+    const result = hook.call((current) => current.dismissSaveError())
+    assert(
+      result.status === 'ok' && hook.current.bootStatus === 'new_game',
+      'K3 v2 dismissSaveError 正常删除存档并切换到新局',
+    )
+    assert(
+      realStorage.getItem(keys.primary) === null,
+      'K4 v2 dismissSaveError 确实删除了当前世界主档（候选隔离未误伤正式路径）',
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+{
+  const save = makeBaseSave({ abandonedBooks: 5 })
+  seedWorld(save)
+  const hook = mountHook()
+  try {
+    playDays(hook, 1)
+    assert(
+      hook.current.ending?.id === 'EUNUCH_PALACE',
+      'K5 v2 结算前先真实进入结局（EUNUCH_PALACE）',
+    )
+    const result = hook.call((current) => current.settleEnding(null))
+    assert(result.status === 'settled', 'K6 v2 settleEnding 正常结算为 settled')
+  } finally {
+    hook.unmount()
+  }
+}
+
+{
+  const save = makeBaseSave()
+  seedWorld(save)
+  const hook = mountHook()
+  try {
+    const result = await callAsync(hook, (current) => current.createWorld({}))
+    assert(
+      result.status === 'created' || result.status === 'blocked',
+      'K7 v2 createWorld 正常返回结果对象（未被候选拒绝逻辑拦截）',
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+/* ============================================================
+ * L. 候选日结拒绝非法模拟输出（提交前中断）
+ * ============================================================ */
+
+section('L. 候选日结拒绝非法模拟输出')
+
+function runInvalidSimulationCase(
+  name: string,
+  corrupt: (ecosystem: any) => void,
+): void {
+  const save = makeBaseSave()
+  const ecosystem = makeCandidateEcosystem(save)
+  seedWorld(save)
+  const hook = mountHook({
+    candidatePlatformRuntimeV3: {
+      ecosystem,
+      simulate: (input: any) => {
+        const real = simulatePlatformDailyV3(input)
+        const broken = clone(real.ecosystem)
+        corrupt(broken)
+        return { ...real, ecosystem: broken }
+      },
+    },
+  })
+  try {
+    const beforeState = JSON.stringify(hook.current.state)
+    const beforeLogs = JSON.stringify(hook.current.logs)
+    const beforeEcosystem = JSON.stringify(hook.current.platformEcosystemV3)
+    const beforeEvent = JSON.stringify({
+      chain: hook.current.currentChain && hook.current.currentChain.chainId,
+      step: hook.current.currentStep?.stepId ?? null,
+      depth: hook.current.stepDepth ?? null,
+    })
+    const beforeWorldId = hook.current.runtimeWorldId
+    const beforeSessionId = hook.current.runtimeSessionId
+    const beforeRunId = hook.current.runId
+    const beforeStored = JSON.stringify(loadWorldSave(WORLD_ID).data)
+    resetStorageLog()
+
+    hook.call((current) => current.advance())
+
+    const failure = hook.current.platformDailyFailure
+    assert(
+      failure !== null &&
+        failure.reason === 'ENGINE_VALIDATION' &&
+        failure.day === 2,
+      `L ${name}：模拟输出校验拦截并在失败记录中标注 ENGINE_VALIDATION`,
+    )
+    assert(
+      JSON.stringify(hook.current.state) === beforeState,
+      `L ${name}：日期、时段、经济与玩家作品保持原样`,
+    )
+    assert(
+      JSON.stringify(hook.current.logs) === beforeLogs,
+      `L ${name}：日结日志未提交`,
+    )
+    assert(
+      JSON.stringify(hook.current.platformEcosystemV3) === beforeEcosystem,
+      `L ${name}：原候选生态未被非法输出替换`,
+    )
+    assert(
+      JSON.stringify({
+        chain: hook.current.currentChain && hook.current.currentChain.chainId,
+        step: hook.current.currentStep?.stepId ?? null,
+        depth: hook.current.stepDepth ?? null,
+      }) === beforeEvent,
+      `L ${name}：事件链运行态未变化`,
+    )
+    assert(
+      hook.current.runtimeWorldId === beforeWorldId &&
+        hook.current.runtimeSessionId === beforeSessionId &&
+        hook.current.runId === beforeRunId,
+      `L ${name}：世界身份、Session、runId 未改变`,
+    )
+    assert(
+      JSON.stringify(loadWorldSave(WORLD_ID).data) === beforeStored &&
+        storageWrites.length === 0 &&
+        storageDeletes.length === 0,
+      `L ${name}：正式存档原始字节不变且没有写入 / 删除调用`,
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+runInvalidSimulationCase('重复作品编号', (broken) => {
+  broken.books.push({ ...broken.books[0], id: broken.books[1].id })
+})
+runInvalidSimulationCase('已归属互动 npcId 与 authorId 不一致', (broken) => {
+  const [first, second] = broken.authors
+  broken.interactions.push({
+    id: 'npcint_output_bad_attribution',
+    day: 2,
+    platformId: 'ZHONGDIAN',
+    npcId: first.id,
+    npcName: first.penName,
+    type: 'PRAISE',
+    text: '注入的非法模拟输出：已归属互动作者编号不一致',
+    authorId: second.id,
+    attribution: 'AUTHOR',
+  })
+})
+runInvalidSimulationCase('未归属互动携带作品引用', (broken) => {
+  broken.interactions.push({
+    id: 'npcint_output_bad_bookref',
+    day: 2,
+    platformId: 'ZHONGDIAN',
+    npcId: 'npc_output_unknown',
+    npcName: '未知旧编号',
+    type: 'ROAST',
+    text: '注入的非法模拟输出：未归属互动携带作品引用',
+    authorId: null,
+    attribution: 'DANGLING',
+    bookRef: { bookId: broken.books[0].id },
+  })
+})
 
 console.error = originalConsoleError
 console.log(`\n=== P3-B1-B3c 真实 Hook v3 候选运行链：${passed} 通过，${failed} 失败 ===`)

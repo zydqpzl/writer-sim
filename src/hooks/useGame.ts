@@ -91,6 +91,10 @@ import type {
   PlatformDailyStepResult,
   PlatformRuntimeKind,
 } from '../engine/platformDailyRuntime'
+import type {
+  PlatformDailyInputV3,
+  PlatformDailyResultV3,
+} from '../engine/platformEngineV3'
 import type { PlatformEcosystemStateV3 } from '../types/platformV3'
 import { deleteWorldSave, writeWorldSave } from '../save/worldSaveStorage'
 import { writeWorldLegacy } from '../save/worldLegacyStorage'
@@ -455,6 +459,11 @@ export interface CandidatePlatformRuntimeV3 {
   activeTargetPerPlatform?: number
   interactionRetentionLimit?: number
   rumorRetentionLimit?: number
+  /**
+   * 可选模拟函数；默认正式 v3 引擎。
+   * 仅隔离测试用于注入非法模拟输出，验证失败保护；正式运行链不会设置。
+   */
+  simulate?: (input: PlatformDailyInputV3) => PlatformDailyResultV3
 }
 
 export interface UseGameOptions {
@@ -474,6 +483,16 @@ function createRunId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
   return `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
+
+/**
+ * 候选 v3 运行链对世界生命周期操作的统一拒绝文案（P3-B1-B3c）。
+ *
+ * 候选隔离运行只验证日结与生态，不需要（也不允许）实现世界生命周期：
+ * 拒绝必须发生在清保存请求、删除存档、写入存档、消耗携带卡、发放遗产
+ * 与改变会话身份之前。正式 v2 运行链不受影响。
+ */
+const CANDIDATE_LIFECYCLE_REJECT =
+  '候选 v3 运行链不执行世界生命周期操作（P3-B1-B3c）'
 
 /** 复用现有新局计算：初始状态 + 遗产开局效果 */
 function buildNewGameOpening(
@@ -914,6 +933,14 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
 
   const createWorld = useCallback(
     async (options: WorldCreationOptions = {}) => {
+      // 候选 v3：在任何创建写入之前拒绝（不新建世界、不改登记、不刷新启动）
+      if (isCandidateV3) {
+        return {
+          status: 'blocked',
+          code: 'not_eligible',
+          error: CANDIDATE_LIFECYCLE_REJECT,
+        }
+      }
       setWorldCreationRunning(true)
       try {
         const result = await runWorldCreationAsync(options)
@@ -926,7 +953,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         setWorldCreationRunning(false)
       }
     },
-    [refreshWorldBoot],
+    [refreshWorldBoot, isCandidateV3],
   )
 
   // 结算同步锁：防止同一事件循环中的重复调用（如双击）
@@ -1210,6 +1237,12 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
    */
   const restart = useCallback(
     (setup?: StartSetup): { status: 'started' } | { status: 'save_error'; error: string } => {
+      // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
+      // 拒绝早于 guard、清请求、删除存档、消耗携带卡与生成新 runId。
+      if (isCandidateV3) {
+        return { status: 'save_error', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+
       // W1-D3-B1：任何删除 / 写入 / 运行时状态变更之前先校验会话上下文
       const guardError = guardDestructiveMutation(lifecycleEpoch)
       if (guardError) {
@@ -1355,6 +1388,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       guardDestructiveMutation,
       lifecycleEpoch,
       bumpLifecycleEpoch,
+      isCandidateV3,
     ],
   )
 
@@ -1368,6 +1402,12 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const dismissSaveError = useCallback(():
     | { status: 'ok' }
     | { status: 'error'; error: string } => {
+    // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
+    // 拒绝早于 guard、清请求、删除存档与 bootStatus 变更。
+    if (isCandidateV3) {
+      return { status: 'error', error: CANDIDATE_LIFECYCLE_REJECT }
+    }
+
     // W1-D3-B1：删除世界存档前先校验会话上下文
     const guardError = guardDestructiveMutation(lifecycleEpoch)
     if (guardError) {
@@ -1410,7 +1450,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     // W1-D3-B1：错误恢复改变了运行阶段，旧闭包必须失效
     bumpLifecycleEpoch()
     return { status: 'ok' }
-  }, [worldId, guardDestructiveMutation, lifecycleEpoch, bumpLifecycleEpoch])
+  }, [worldId, guardDestructiveMutation, lifecycleEpoch, bumpLifecycleEpoch, isCandidateV3])
 
   /** 结算本局结局到遗产档案
    * 返回结算结果，供调用方决定是否推进界面。
@@ -1424,6 +1464,12 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       | { status: 'save_error'; error: string }
       | { status: 'no_ending' }
       | { status: 'in_progress' } => {
+      // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
+      // 拒绝早于结局判定、清请求、发放遗产与关闭自动保存。
+      if (isCandidateV3) {
+        return { status: 'save_error', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+
       // W1-D1 过渡门禁：禁止在非正常启动状态下结算并写入旧遗产
       if (
         bootInit.bootStatus !== 'new_game' &&
@@ -1520,6 +1566,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       worldId,
       requestIdentity,
       bumpLifecycleEpoch,
+      isCandidateV3,
     ],
   )
 
@@ -3279,9 +3326,11 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
                   candidateRuntimeRef.current.interactionRetentionLimit,
                 rumorRetentionLimit:
                   candidateRuntimeRef.current.rumorRetentionLimit,
+                simulate: candidateRuntimeRef.current.simulate,
               }
             : { kind: 'v2', ecosystem: state.platformEcosystem },
         playerProject: activeWriterProject,
+        careerProjects: state.careerProjects,
         unlockedMemes: state.unlockedMemes,
         day: newDay,
       })

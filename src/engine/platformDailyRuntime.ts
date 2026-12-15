@@ -16,11 +16,15 @@
 import { simulatePlatformDaily } from './platformEngine'
 import {
   buildPlatformIndexV3,
-  findAuthorBookInconsistenciesV3,
   simulatePlatformDailyV3,
 } from './platformEngineV3'
-import type { PlatformDailyDiagnosticsV3 } from './platformEngineV3'
-import type { AuthorMeme, WriterProject } from '../types/career'
+import type {
+  PlatformDailyDiagnosticsV3,
+  PlatformDailyInputV3,
+  PlatformDailyResultV3,
+} from './platformEngineV3'
+import { validatePlatformEcosystemV3 } from '../save/platformValidatorV3'
+import type { AuthorMeme, CareerProject, WriterProject } from '../types/career'
 import type {
   NPCInteraction,
   PlatformEcosystemState,
@@ -55,6 +59,13 @@ export interface PlatformDailyRuntimeCandidateV3 {
   activeTargetPerPlatform?: number
   interactionRetentionLimit?: number
   rumorRetentionLimit?: number
+  /**
+   * 可选模拟函数；默认使用正式 v3 引擎。
+   *
+   * 仅供隔离测试注入非法模拟输出，用于验证「提交日志 / 生态 / 请求保存之前
+   * 拒绝非法结果」的失败保护；正式运行链不会设置该字段。
+   */
+  simulate?: (input: PlatformDailyInputV3) => PlatformDailyResultV3
 }
 
 export type PlatformDailyRuntime =
@@ -65,6 +76,8 @@ export interface PlatformDailyStepInput {
   runtime: PlatformDailyRuntime
   /** 玩家当前在更作品；不推进、不修改 */
   playerProject?: WriterProject
+  /** 全部玩家项目；仅用于生态校验中的玩家榜单条目提示，不参与经营计算 */
+  careerProjects?: readonly CareerProject[]
   unlockedMemes: readonly AuthorMeme[]
   day: number
 }
@@ -109,6 +122,7 @@ export interface PlatformDailyStepSuccessV3 extends PlatformDailyStepApplied {
 export type PlatformDailyFailureReason =
   | 'ENTRY_VALIDATION'
   | 'ENGINE_DIAGNOSTICS'
+  | 'ENGINE_VALIDATION'
 
 export interface PlatformDailyStepFailureV3 {
   ok: false
@@ -130,61 +144,35 @@ export type PlatformDailyStepResult =
 export interface PlatformEntryValidationV3 {
   ok: boolean
   issues: string[]
+  /** 仅供诊断：世界范围内重复出现的作者编号（判定结果以 issues 为准） */
   duplicateAuthorIds: string[]
+  /** 仅供诊断：世界范围内重复出现的作品编号 */
   duplicateBookIds: string[]
-  /** 作者不存在的孤立作品 */
-  orphanBookIds: string[]
-  /** 作者与作品指针不一致（含 activeBookId 指向他人 / 非 ACTIVE / 多本 ACTIVE） */
-  inconsistentAuthorIds: string[]
 }
 
 /**
- * 运行入口校验：作者、作品身份及双向引用。
+ * 日结生态校验：直接复用 B2 的生态校验规则（`validatePlatformEcosystemV3`）。
  *
- * - 重复作者 / 作品编号：无法无歧义确定实体，直接拒绝；
- * - 作品作者不存在：孤立作品，拒绝；
- * - 作者 activeBookId 与作品 authorId / 作品状态不一致：拒绝。
+ * 覆盖结构、实体唯一性（作者 / 作品编号）、双向一致性（activeBookId 与作品归属、
+ * 状态、数量），以及引用完整性（榜单条目、互动归属 AUTHOR / DANGLING /
+ * AMBIGUOUS_DUPLICATE、bookRef 归属、实时榜单唯一性）。
  *
- * 校验只读，不修改传入生态，也不使用 Map 覆盖隐藏重复编号。
+ * 不另写一套含义不同的校验器；校验只读，不修改传入生态。
  */
 export function validatePlatformEcosystemEntryV3(
   ecosystem: PlatformEcosystemStateV3,
+  careerProjects?: readonly unknown[],
 ): PlatformEntryValidationV3 {
+  const result = validatePlatformEcosystemV3(ecosystem, {
+    basePath: 'ecosystem',
+    careerProjects,
+  })
   const index = buildPlatformIndexV3(ecosystem)
-  const issues: string[] = []
-
-  const duplicateAuthorIds = [...index.duplicateAuthorIds]
-  const duplicateBookIds = [...index.duplicateBookIds]
-  for (const id of duplicateAuthorIds) issues.push(`作者编号重复：${id}`)
-  for (const id of duplicateBookIds) issues.push(`作品编号重复：${id}`)
-
-  const orphanBookIds: string[] = []
-  for (const book of ecosystem.books) {
-    if (index.authorById.has(book.authorId)) continue
-    if (orphanBookIds.includes(book.id)) continue
-    orphanBookIds.push(book.id)
-  }
-  for (const id of orphanBookIds) issues.push(`作品 ${id} 的作者不存在`)
-
-  const inconsistentAuthorIds: string[] = []
-  // 孤立作品已在上面单独列出，这里只取作者侧的指针一致性说明
-  const authorIssues = findAuthorBookInconsistenciesV3(ecosystem).filter((label) =>
-    label.startsWith('作者 '),
-  )
-  for (const author of ecosystem.authors) {
-    if (authorIssues.some((label) => label.startsWith(`作者 ${author.id} `))) {
-      inconsistentAuthorIds.push(author.id)
-    }
-  }
-  issues.push(...authorIssues.map((label) => `双向引用异常：${label}`))
-
   return {
-    ok: issues.length === 0,
-    issues,
-    duplicateAuthorIds,
-    duplicateBookIds,
-    orphanBookIds,
-    inconsistentAuthorIds,
+    ok: result.valid,
+    issues: result.errors.map((error) => `${error.path}: ${error.message}`),
+    duplicateAuthorIds: [...index.duplicateAuthorIds],
+    duplicateBookIds: [...index.duplicateBookIds],
   }
 }
 
@@ -206,7 +194,9 @@ function toInteractionEffects(
  * 执行一次平台日结。
  *
  * v2：直接调用正式引擎，并把「追加 + 截断」口径收敛到本模块唯一一处。
- * v3：先做入口身份校验，再模拟，最后检查引擎诊断；任何异常都不交出结果。
+ * v3：入口生态校验 → 模拟 → 引擎诊断 → 模拟输出校验；
+ *     任何一步不通过都不交出可用结果，调用方据此在提交日志 / 生态 /
+ *     请求保存之前中止本次日结。
  */
 export function runPlatformDailyStep(
   input: PlatformDailyStepInput,
@@ -255,7 +245,10 @@ export function runPlatformDailyStep(
     skippedBookIds: [],
   }
 
-  const validation = validatePlatformEcosystemEntryV3(runtime.ecosystem)
+  const validation = validatePlatformEcosystemEntryV3(
+    runtime.ecosystem,
+    input.careerProjects,
+  )
   if (!validation.ok) {
     return {
       ok: false,
@@ -270,7 +263,8 @@ export function runPlatformDailyStep(
     }
   }
 
-  const result = simulatePlatformDailyV3({
+  const simulate = runtime.simulate ?? simulatePlatformDailyV3
+  const result = simulate({
     ecosystem: runtime.ecosystem,
     playerProject,
     unlockedMemes,
@@ -298,6 +292,22 @@ export function runPlatformDailyStep(
       kind: 'candidate-v3',
       reason: 'ENGINE_DIAGNOSTICS',
       issues: engineIssues,
+      diagnostics,
+    }
+  }
+
+  // 模拟输出校验：与入口使用同一套 B2 生态规则。
+  // 非法输出在提交日志、生态或请求保存之前就被拒绝。
+  const outputValidation = validatePlatformEcosystemEntryV3(
+    result.ecosystem,
+    input.careerProjects,
+  )
+  if (!outputValidation.ok) {
+    return {
+      ok: false,
+      kind: 'candidate-v3',
+      reason: 'ENGINE_VALIDATION',
+      issues: outputValidation.issues,
       diagnostics,
     }
   }

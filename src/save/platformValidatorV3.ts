@@ -563,75 +563,44 @@ function validateLegacySnapshot(
  * 主校验入口
  * ============================================================ */
 
-/** 校验 v3 候选存档；返回错误与警告，不修改输入。 */
-export function validateGameSaveV3(value: unknown): ValidationResultV3 {
+export interface PlatformEcosystemValidationOptions {
+  /** 错误路径前缀，默认 'state.platformEcosystem'（日结校验可传 'ecosystem'） */
+  basePath?: string
+  /** 玩家项目集合：仅用于 D1 的玩家榜单条目提示（属 warning，不是错误） */
+  careerProjects?: readonly unknown[]
+}
+
+/**
+ * 校验 v3 生态对象：结构、实体唯一性、双向一致性与引用完整性。
+ *
+ * 这是 B2 生态校验规则的唯一实现：v3 存档校验器与日结候选运行链
+ * （入口生态 + 模拟输出）都调用本函数，不维护第二套含义不同的校验器。
+ */
+export function validatePlatformEcosystemV3(
+  ecosystemValue: unknown,
+  options: PlatformEcosystemValidationOptions = {},
+): ValidationResultV3 {
   const errors: ValidationError[] = []
   const warnings: ValidationError[] = []
+  const basePath = options.basePath ?? 'state.platformEcosystem'
 
-  if (!isPlainObject(value)) {
-    return {
-      valid: false,
-      errors: [{ path: '', message: '存档必须是对象' }],
-      warnings,
-    }
-  }
-
-  // ---- A1. 根结构与版本 ----
-  checkUnknownKeys(value, SAVE_ROOT_KEYS, '', errors)
-  if (value.schemaVersion !== CANDIDATE_V3_SCHEMA_VERSION) {
-    errors.push({
-      path: 'schemaVersion',
-      message: `必须是候选 v3 版本 ${CANDIDATE_V3_SCHEMA_VERSION}`,
-    })
-  }
-
-  const state = value.state
-  if (!isPlainObject(state)) {
-    return {
-      valid: false,
-      errors: [...errors, { path: 'state', message: '必须是对象' }],
-      warnings,
-    }
-  }
-  const ecosystemValue = state.platformEcosystem
   if (!isPlainObject(ecosystemValue)) {
     return {
       valid: false,
-      errors: [...errors, { path: 'state.platformEcosystem', message: '必须是对象' }],
+      errors: [{ path: basePath, message: '必须是对象' }],
       warnings,
     }
   }
 
-  // ---- A2. 复用现有 v2 校验器，深度检查平台生态之外的全部 GameSave 字段 ----
-  // 传入平台生态为空的探针，只让 v2 校验器负责非生态字段；错误路径保持原样。
-  const probe = {
-    ...value,
-    schemaVersion: 2,
-    state: {
-      ...state,
-      platformEcosystem: {
-        npcs: [],
-        leaderboards: [],
-        rumors: [],
-        interactions: [],
-        memeTrends: [],
-      },
-    },
-  }
-  const baseResult = validateGameSave(probe)
-  for (const error of baseResult.errors) {
-    errors.push({ path: error.path, message: error.message })
-  }
-
   // ---- A3. v3 生态对象自身结构 ----
-  checkUnknownKeys(ecosystemValue, ECOSYSTEM_KEYS, 'state.platformEcosystem', errors)
-  checkRequiredKeys(ecosystemValue, ECOSYSTEM_KEYS, 'state.platformEcosystem', errors)
+  checkUnknownKeys(ecosystemValue, ECOSYSTEM_KEYS, basePath, errors)
+  checkRequiredKeys(ecosystemValue, ECOSYSTEM_KEYS, basePath, errors)
   let ecosystemArraysValid = true
   for (const field of ECOSYSTEM_KEYS) {
     if (!Array.isArray(ecosystemValue[field])) {
       ecosystemArraysValid = false
       errors.push({
-        path: `state.platformEcosystem.${field}`,
+        path: `${basePath}.${field}`,
         message: '必须是数组',
       })
     }
@@ -648,7 +617,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   for (let i = 0; i < (ecosystemValue.authors as unknown[]).length; i++) {
     const author = validateAuthor(
       (ecosystemValue.authors as unknown[])[i],
-      `state.platformEcosystem.authors[${i}]`,
+      `${basePath}.authors[${i}]`,
       errors,
       warnings,
     )
@@ -657,7 +626,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   for (let i = 0; i < (ecosystemValue.books as unknown[]).length; i++) {
     const book = validateBook(
       (ecosystemValue.books as unknown[])[i],
-      `state.platformEcosystem.books[${i}]`,
+      `${basePath}.books[${i}]`,
       errors,
       warnings,
     )
@@ -666,7 +635,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   for (let i = 0; i < (ecosystemValue.leaderboards as unknown[]).length; i++) {
     const board = validateLeaderboard(
       (ecosystemValue.leaderboards as unknown[])[i],
-      `state.platformEcosystem.leaderboards[${i}]`,
+      `${basePath}.leaderboards[${i}]`,
       errors,
     )
     if (board) leaderboards.push(board)
@@ -674,7 +643,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   for (let i = 0; i < (ecosystemValue.interactions as unknown[]).length; i++) {
     const interaction = validateInteraction(
       (ecosystemValue.interactions as unknown[])[i],
-      `state.platformEcosystem.interactions[${i}]`,
+      `${basePath}.interactions[${i}]`,
       errors,
     )
     if (interaction) interactions.push(interaction)
@@ -682,21 +651,21 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   for (let i = 0; i < (ecosystemValue.rumors as unknown[]).length; i++) {
     validateRumor(
       (ecosystemValue.rumors as unknown[])[i],
-      `state.platformEcosystem.rumors[${i}]`,
+      `${basePath}.rumors[${i}]`,
       errors,
     )
   }
   for (let i = 0; i < (ecosystemValue.memeTrends as unknown[]).length; i++) {
     validateMemeTrend(
       (ecosystemValue.memeTrends as unknown[])[i],
-      `state.platformEcosystem.memeTrends[${i}]`,
+      `${basePath}.memeTrends[${i}]`,
       errors,
     )
   }
   for (let i = 0; i < (ecosystemValue.legacyLeaderboards as unknown[]).length; i++) {
     validateLegacySnapshot(
       (ecosystemValue.legacyLeaderboards as unknown[])[i],
-      `state.platformEcosystem.legacyLeaderboards[${i}]`,
+      `${basePath}.legacyLeaderboards[${i}]`,
       errors,
     )
   }
@@ -707,7 +676,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     const author = authors[i]
     if (authorById.has(author.id)) {
       errors.push({
-        path: `state.platformEcosystem.authors[${i}].id`,
+        path: `${basePath}.authors[${i}].id`,
         message: `作者 ID 重复：${author.id}`,
       })
       continue
@@ -719,7 +688,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     const book = books[i]
     if (bookById.has(book.id)) {
       errors.push({
-        path: `state.platformEcosystem.books[${i}].id`,
+        path: `${basePath}.books[${i}].id`,
         message: `作品 ID 重复：${book.id}`,
       })
       continue
@@ -732,7 +701,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     const book = books[i]
     if (!authorById.has(book.authorId)) {
       errors.push({
-        path: `state.platformEcosystem.books[${i}].authorId`,
+        path: `${basePath}.books[${i}].authorId`,
         message: `引用的作者不存在：${book.authorId}`,
       })
     }
@@ -748,7 +717,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
 
   for (let i = 0; i < authors.length; i++) {
     const author = authors[i]
-    const path = `state.platformEcosystem.authors[${i}]`
+    const path = `${basePath}.authors[${i}]`
     const activeBooks = activeBooksByAuthor.get(author.id) ?? []
 
     if (activeBooks.length > 1) {
@@ -798,8 +767,8 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
 
   // ---- D. 引用完整性 ----
   // D1. NPC 榜单条目必须引用存在的作品；玩家条目保留项目 ID。
-  const playerProjects = Array.isArray(state.careerProjects)
-    ? state.careerProjects.filter(isPlainObject)
+  const playerProjects = Array.isArray(options.careerProjects)
+    ? options.careerProjects.filter(isPlainObject)
     : []
   const playerProjectById = new Map<string, Record<string, unknown>>()
   for (const project of playerProjects) {
@@ -808,7 +777,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
 
   for (let i = 0; i < leaderboards.length; i++) {
     const board = leaderboards[i]
-    const boardPath = `state.platformEcosystem.leaderboards[${i}]`
+    const boardPath = `${basePath}.leaderboards[${i}]`
     for (let j = 0; j < board.entries.length; j++) {
       const entry = board.entries[j]
       const entryPath = `${boardPath}.entries[${j}]`
@@ -851,7 +820,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   // D2. 互动归属：已归属必须存在作者，未归属必须保留旧引用且不得指向可归属作者。
   for (let i = 0; i < interactions.length; i++) {
     const interaction = interactions[i]
-    const path = `state.platformEcosystem.interactions[${i}]`
+    const path = `${basePath}.interactions[${i}]`
     if (interaction.attribution === 'AUTHOR') {
       if (interaction.authorId === null) {
         errors.push({
@@ -929,7 +898,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     const firstIndex = liveBoardKeys.get(key)
     if (firstIndex !== undefined) {
       errors.push({
-        path: `state.platformEcosystem.leaderboards[${i}]`,
+        path: `${basePath}.leaderboards[${i}]`,
         message: `实时榜单重复：${key} 已由 leaderboards[${firstIndex}] 占用`,
       })
     } else {
@@ -938,6 +907,83 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   }
   // 历史快照仅作为只读历史事实：不参与实时引用，也不因与实时榜单同平台同类型而拒绝。
   // 即使快照与实时榜单同为一天产生，也允许共存；快照中的 NPC 条目保留旧编号，不被当作作品 ID。
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+  }
+}
+
+/** 校验 v3 候选存档；返回错误与警告，不修改输入。 */
+export function validateGameSaveV3(value: unknown): ValidationResultV3 {
+  const errors: ValidationError[] = []
+  const warnings: ValidationError[] = []
+
+  if (!isPlainObject(value)) {
+    return {
+      valid: false,
+      errors: [{ path: '', message: '存档必须是对象' }],
+      warnings,
+    }
+  }
+
+  // ---- A1. 根结构与版本 ----
+  checkUnknownKeys(value, SAVE_ROOT_KEYS, '', errors)
+  if (value.schemaVersion !== CANDIDATE_V3_SCHEMA_VERSION) {
+    errors.push({
+      path: 'schemaVersion',
+      message: `必须是候选 v3 版本 ${CANDIDATE_V3_SCHEMA_VERSION}`,
+    })
+  }
+
+  const state = value.state
+  if (!isPlainObject(state)) {
+    return {
+      valid: false,
+      errors: [...errors, { path: 'state', message: '必须是对象' }],
+      warnings,
+    }
+  }
+  const ecosystemValue = state.platformEcosystem
+  if (!isPlainObject(ecosystemValue)) {
+    return {
+      valid: false,
+      errors: [...errors, { path: 'state.platformEcosystem', message: '必须是对象' }],
+      warnings,
+    }
+  }
+
+  // ---- A2. 复用现有 v2 校验器，深度检查平台生态之外的全部 GameSave 字段 ----
+  // 传入平台生态为空的探针，只让 v2 校验器负责非生态字段；错误路径保持原样。
+  const probe = {
+    ...value,
+    schemaVersion: 2,
+    state: {
+      ...state,
+      platformEcosystem: {
+        npcs: [],
+        leaderboards: [],
+        rumors: [],
+        interactions: [],
+        memeTrends: [],
+      },
+    },
+  }
+  const baseResult = validateGameSave(probe)
+  for (const error of baseResult.errors) {
+    errors.push({ path: error.path, message: error.message })
+  }
+
+  // ---- A3 ~ D. 生态结构与引用规则：与日结候选运行链共用同一实现 ----
+  const ecosystemResult = validatePlatformEcosystemV3(ecosystemValue, {
+    basePath: 'state.platformEcosystem',
+    careerProjects: Array.isArray(state.careerProjects)
+      ? state.careerProjects
+      : undefined,
+  })
+  for (const error of ecosystemResult.errors) errors.push(error)
+  for (const warning of ecosystemResult.warnings) warnings.push(warning)
 
   return {
     valid: errors.length === 0,
