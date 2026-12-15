@@ -100,8 +100,16 @@ export type InteractionAttributionV3 =
 
 /** 作品级引用：仅在确有无歧义作品归属时使用 */
 export interface BookRefV3 {
+  /** 被引用的 NPC 作品 ID */
   bookId: string
 }
+
+/**
+ * 互动中的 bookRef 语义（本轮固定为“发起互动一方自己的 NPC 作品”）：
+ * - 它不指向玩家作品；玩家作品仍由榜单 player 条目引用。
+ * - attribution 为 AUTHOR 时，被引用作品必须属于该 authorId。
+ * - attribution 未归属时只能校验作品存在，不能推断发起者。
+ */
 
 /**
  * v3 互动记录。
@@ -130,9 +138,22 @@ export interface NPCInteractionV3 {
 }
 
 /**
+ * 历史榜单转入只读快照的确定性原因。
+ * - AMBIGUOUS_NPC_ENTRY：榜单含重号或无法无歧义确认的 NPC 条目。
+ * - INVALID_ENTRY_TYPE：条目类型既不是 player 也不是 npc。
+ * - DUPLICATE_LIVE_BOARD：v2 旧档本就存在同平台同类型的重复实时榜单，
+ *   首份保留为实时榜单，其余按原顺序转入快照，保证无损且不静默覆盖。
+ */
+export type LegacyLeaderboardReasonV3 =
+  | 'AMBIGUOUS_NPC_ENTRY'
+  | 'INVALID_ENTRY_TYPE'
+  | 'DUPLICATE_LIVE_BOARD'
+
+/**
  * 异常榜单的只读历史快照。
  *
  * 原始 v2 榜单完整保存在 raw 中，不进入正常运行引用；
+ * 允许与同平台同类型的实时榜单并存（例如第 7 天异常、第 8 天重建）。
  * 后续 B3 需按作者/作品重新计算当前榜单。
  */
 export interface LegacyLeaderboardSnapshotV3 {
@@ -140,7 +161,7 @@ export interface LegacyLeaderboardSnapshotV3 {
   boardType: BoardType
   updatedDay: number
   /** 转入快照的确定性原因 */
-  reason: string
+  reason: LegacyLeaderboardReasonV3
   /** 原始榜单只读快照 */
   raw: {
     platformId: NovelPlatformId

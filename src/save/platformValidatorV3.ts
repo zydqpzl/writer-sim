@@ -21,6 +21,7 @@ import type {
 import type {
   LeaderboardEntryV3,
   LeaderboardV3,
+  LegacyLeaderboardReasonV3,
   LegacyLeaderboardSnapshotV3,
   NPCBook,
   NPCAuthor,
@@ -158,6 +159,12 @@ const ATTRIBUTIONS: Record<NPCInteractionV3['attribution'], true> = {
   DANGLING: true,
 }
 
+const LEGACY_BOARD_REASONS: Record<LegacyLeaderboardReasonV3, true> = {
+  AMBIGUOUS_NPC_ENTRY: true,
+  INVALID_ENTRY_TYPE: true,
+  DUPLICATE_LIVE_BOARD: true,
+}
+
 const PLATFORM_ID_SET: ReadonlySet<string> = new Set(NOVEL_PLATFORM_IDS)
 
 /* ============================================================
@@ -238,6 +245,7 @@ function validateAuthor(
     errors.push({ path, message: '作者条目必须是对象' })
     return null
   }
+  const errorCountBefore = errors.length
   checkUnknownKeys(value, AUTHOR_KEYS, path, errors)
   checkRequiredKeys(value, AUTHOR_KEYS, path, errors)
 
@@ -261,6 +269,8 @@ function validateAuthor(
   if (typeof value.hasMetPlayer !== 'boolean') {
     errors.push({ path: `${path}.hasMetPlayer`, message: '必须是布尔值' })
   }
+  // 结构不完整时不进入引用检查，避免把非法对象当作完整类型使用
+  if (errors.length !== errorCountBefore) return null
   return value as unknown as NPCAuthor
 }
 
@@ -274,6 +284,7 @@ function validateBook(
     errors.push({ path, message: '作品条目必须是对象' })
     return null
   }
+  const errorCountBefore = errors.length
   checkUnknownKeys(value, BOOK_KEYS, path, errors)
   checkRequiredKeys(value, BOOK_KEYS, path, errors)
 
@@ -304,6 +315,7 @@ function validateBook(
       errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
     }
   }
+  if (errors.length !== errorCountBefore) return null
   return value as unknown as NPCBook
 }
 
@@ -311,12 +323,17 @@ function validateLeaderboardEntry(
   value: unknown,
   path: string,
   errors: ValidationError[],
+  allowUnknownKeys = false,
 ): LeaderboardEntryV3 | null {
   if (!isPlainObject(value)) {
     errors.push({ path, message: '榜单条目必须是对象' })
     return null
   }
-  checkUnknownKeys(value, LEADERBOARD_ENTRY_KEYS, path, errors)
+  const errorCountBefore = errors.length
+  // 历史快照 raw 是只读历史事实，允许保留旧档中的额外字段，但仍校验已知字段
+  if (!allowUnknownKeys) {
+    checkUnknownKeys(value, LEADERBOARD_ENTRY_KEYS, path, errors)
+  }
   checkRequiredKeys(value, LEADERBOARD_ENTRY_KEYS, path, errors)
   if (value.type !== 'player' && value.type !== 'npc') {
     errors.push({ path: `${path}.type`, message: '必须是 player 或 npc' })
@@ -331,6 +348,7 @@ function validateLeaderboardEntry(
       errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
     }
   }
+  if (errors.length !== errorCountBefore) return null
   return value as unknown as LeaderboardEntryV3
 }
 
@@ -343,6 +361,7 @@ function validateLeaderboard(
     errors.push({ path, message: '榜单必须是对象' })
     return null
   }
+  const errorCountBefore = errors.length
   checkUnknownKeys(value, LEADERBOARD_KEYS, path, errors)
   checkRequiredKeys(value, LEADERBOARD_KEYS, path, errors)
   checkPlatformId(value.platformId, `${path}.platformId`, errors)
@@ -357,6 +376,8 @@ function validateLeaderboard(
   for (let i = 0; i < value.entries.length; i++) {
     validateLeaderboardEntry(value.entries[i], `${path}.entries[${i}]`, errors)
   }
+  // 任一条目结构非法时，整张榜单不进入引用检查
+  if (errors.length !== errorCountBefore) return null
   return value as unknown as LeaderboardV3
 }
 
@@ -369,6 +390,7 @@ function validateInteraction(
     errors.push({ path, message: '互动记录必须是对象' })
     return null
   }
+  const errorCountBefore = errors.length
   checkUnknownKeys(value, INTERACTION_KEYS, path, errors)
   const required = [
     'id',
@@ -421,6 +443,7 @@ function validateInteraction(
       }
     }
   }
+  if (errors.length !== errorCountBefore) return null
   return value as unknown as NPCInteractionV3
 }
 
@@ -482,6 +505,7 @@ function validateLegacySnapshot(
     errors.push({ path, message: '历史榜单快照必须是对象' })
     return null
   }
+  const errorCountBefore = errors.length
   checkUnknownKeys(value, LEGACY_SNAPSHOT_KEYS, path, errors)
   checkRequiredKeys(value, LEGACY_SNAPSHOT_KEYS, path, errors)
   checkPlatformId(value.platformId, `${path}.platformId`, errors)
@@ -489,8 +513,8 @@ function validateLegacySnapshot(
   if (!isFiniteNumber(value.updatedDay)) {
     errors.push({ path: `${path}.updatedDay`, message: '必须是有效数字' })
   }
-  if (typeof value.reason !== 'string' || value.reason.length === 0) {
-    errors.push({ path: `${path}.reason`, message: '必须是非空字符串' })
+  if (!hasOwnEnum(LEGACY_BOARD_REASONS, value.reason)) {
+    errors.push({ path: `${path}.reason`, message: '快照原因无效' })
   }
   if (!isPlainObject(value.raw)) {
     errors.push({ path: `${path}.raw`, message: '必须是对象' })
@@ -507,8 +531,31 @@ function validateLegacySnapshot(
     return null
   }
   for (let i = 0; i < raw.entries.length; i++) {
-    validateLeaderboardEntry(raw.entries[i], `${path}.raw.entries[${i}]`, errors)
+    validateLeaderboardEntry(raw.entries[i], `${path}.raw.entries[${i}]`, errors, true)
   }
+  // 快照外壳必须与 raw 原始榜单严格对应，避免把外壳改成与内容不符的事实
+  if (
+    typeof value.platformId === 'string' &&
+    typeof raw.platformId === 'string' &&
+    value.platformId !== raw.platformId
+  ) {
+    errors.push({ path: `${path}.platformId`, message: '快照平台与 raw 原始榜单平台不一致' })
+  }
+  if (
+    typeof value.boardType === 'string' &&
+    typeof raw.boardType === 'string' &&
+    value.boardType !== raw.boardType
+  ) {
+    errors.push({ path: `${path}.boardType`, message: '快照榜单类型与 raw 原始榜单类型不一致' })
+  }
+  if (
+    isFiniteNumber(value.updatedDay) &&
+    isFiniteNumber(raw.updatedDay) &&
+    value.updatedDay !== raw.updatedDay
+  ) {
+    errors.push({ path: `${path}.updatedDay`, message: '快照日期与 raw 原始榜单日期不一致' })
+  }
+  if (errors.length !== errorCountBefore) return null
   return value as unknown as LegacyLeaderboardSnapshotV3
 }
 
@@ -597,7 +644,6 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
   const books: NPCBook[] = []
   const leaderboards: LeaderboardV3[] = []
   const interactions: NPCInteractionV3[] = []
-  const legacySnapshots: LegacyLeaderboardSnapshotV3[] = []
 
   for (let i = 0; i < (ecosystemValue.authors as unknown[]).length; i++) {
     const author = validateAuthor(
@@ -648,12 +694,11 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     )
   }
   for (let i = 0; i < (ecosystemValue.legacyLeaderboards as unknown[]).length; i++) {
-    const snapshot = validateLegacySnapshot(
+    validateLegacySnapshot(
       (ecosystemValue.legacyLeaderboards as unknown[])[i],
       `state.platformEcosystem.legacyLeaderboards[${i}]`,
       errors,
     )
-    if (snapshot) legacySnapshots.push(snapshot)
   }
 
   // ---- B. 实体唯一性 ----
@@ -803,7 +848,7 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
     }
   }
 
-  // D2. 互动归属：已归属必须存在作者，未归属必须保留旧引用与原因。
+  // D2. 互动归属：已归属必须存在作者，未归属必须保留旧引用且不得指向可归属作者。
   for (let i = 0; i < interactions.length; i++) {
     const interaction = interactions[i]
     const path = `state.platformEcosystem.interactions[${i}]`
@@ -818,6 +863,13 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
           path: `${path}.authorId`,
           message: `已归属互动的作者不存在：${interaction.authorId}`,
         })
+      } else if (interaction.npcId !== interaction.authorId) {
+        // 当前 v3 没有身份别名映射：唯一旧编号必须原样保留为作者 ID，
+        // 因此已归属互动的 npcId 与 authorId 必须一致，不能仅因另一个作者存在就接受错配。
+        errors.push({
+          path: `${path}.npcId`,
+          message: `已归属互动的 npcId(${interaction.npcId}) 与 authorId(${interaction.authorId}) 不一致，且不存在可信身份映射`,
+        })
       }
     } else {
       if (interaction.authorId !== null) {
@@ -827,37 +879,57 @@ export function validateGameSaveV3(value: unknown): ValidationResultV3 {
         })
       }
       if (interaction.npcId.length === 0) {
+        // v2 合法旧档允许空编号，按原样保留即可，不因空串破坏迁移结果
+        warnings.push({
+          path: `${path}.npcId`,
+          message: '未归属互动的原始旧编号为空字符串，按原样保留',
+        })
+      } else if (authorById.has(interaction.npcId)) {
         errors.push({
           path: `${path}.npcId`,
-          message: '未归属互动必须保留原始旧编号',
+          message: `${interaction.attribution} 未归属互动不得指向当前可唯一归属的作者：${interaction.npcId}`,
         })
       }
     }
     if (interaction.bookRef !== undefined) {
       const bookId = interaction.bookRef.bookId
-      if (!bookById.has(bookId)) {
+      const book = bookById.get(bookId)
+      if (!book) {
         errors.push({
           path: `${path}.bookRef.bookId`,
           message: `引用的作品不存在：${bookId}`,
+        })
+      } else if (
+        interaction.attribution === 'AUTHOR' &&
+        interaction.authorId !== null &&
+        book.authorId !== interaction.authorId
+      ) {
+        // bookRef 语义为「发起互动一方自己的作品」，已归属时必须核对作品实际所属作者
+        errors.push({
+          path: `${path}.bookRef.bookId`,
+          message: `bookRef 指向的作品 ${book.id} 属于作者 ${book.authorId}，不属于发起互动的作者 ${interaction.authorId}`,
         })
       }
     }
   }
 
-  // D3. 历史快照不得与当前榜单重复占用同一 (平台, 榜单类型)。
-  const activeBoardKeys = new Set(
-    leaderboards.map((board) => `${board.platformId}:${board.boardType}`),
-  )
-  for (let i = 0; i < legacySnapshots.length; i++) {
-    const snapshot = legacySnapshots[i]
-    const key = `${snapshot.platformId}:${snapshot.boardType}`
-    if (activeBoardKeys.has(key)) {
+  // D3. 实时榜单内部，(平台, 榜单类型) 必须唯一；历史快照允许与实时榜单共存。
+  const liveBoardKeys = new Map<string, number>()
+  for (let i = 0; i < leaderboards.length; i++) {
+    const board = leaderboards[i]
+    const key = `${board.platformId}:${board.boardType}`
+    const firstIndex = liveBoardKeys.get(key)
+    if (firstIndex !== undefined) {
       errors.push({
-        path: `state.platformEcosystem.legacyLeaderboards[${i}]`,
-        message: `历史快照与当前榜单重复占用 ${key}，异常快照不得参与正常运行引用`,
+        path: `state.platformEcosystem.leaderboards[${i}]`,
+        message: `实时榜单重复：${key} 已由 leaderboards[${firstIndex}] 占用`,
       })
+    } else {
+      liveBoardKeys.set(key, i)
     }
   }
+  // 历史快照仅作为只读历史事实：不参与实时引用，也不因与实时榜单同平台同类型而拒绝。
+  // 即使快照与实时榜单同为一天产生，也允许共存；快照中的 NPC 条目保留旧编号，不被当作作品 ID。
 
   return {
     valid: errors.length === 0,

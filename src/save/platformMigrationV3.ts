@@ -34,6 +34,7 @@ import type { GameSave } from './saveTypes'
 import type { GameSaveV3 } from './saveTypesV3'
 import { CANDIDATE_V3_SCHEMA_VERSION } from './saveTypesV3'
 import type { ValidationError } from './saveValidator'
+import { validateGameSaveV3 } from './platformValidatorV3'
 
 /** 迁移诊断信息；不必全部写入正式存档 */
 export interface MigrationV3Diagnostics {
@@ -57,6 +58,8 @@ export interface MigrationV3Diagnostics {
   convertedLeaderboardCount: number
   /** 转入只读快照的异常榜单数量 */
   legacyLeaderboardCount: number
+  /** 因 v2 旧档重复实时榜单而转入快照的数量 */
+  duplicateLiveBoardCount: number
   /** 悬空引用总数（互动 + 榜单条目） */
   danglingReferenceCount: number
   /** 重复出现的互动编号条数（第二次及以后） */
@@ -249,6 +252,21 @@ function checkLeaderboard(value: unknown, index: number, ctx: NpcRecordCheckCont
   return ctx.errors.length === before
 }
 
+/** 按 v3 定义只保留已知字段，避免把 v2 中的未知附加字段带入 v3 结构。 */
+function mapInteractionEffect(
+  effect: NPCInteraction['effect'],
+): NPCInteractionV3['effect'] {
+  if (!effect) return undefined
+  const mapped: NonNullable<NPCInteractionV3['effect']> = {}
+  if (effect.hype !== undefined) mapped.hype = effect.hype
+  if (effect.retention !== undefined) mapped.retention = effect.retention
+  if (effect.controversy !== undefined) mapped.controversy = effect.controversy
+  if (effect.relationshipDelta !== undefined) {
+    mapped.relationshipDelta = effect.relationshipDelta
+  }
+  return mapped
+}
+
 /* ============================================================
  * 迁移主体
  * ============================================================ */
@@ -424,8 +442,16 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
       danglingInteractionCount++
     }
 
+    const effect = mapInteractionEffect(interaction.effect)
     migratedInteractions.push({
-      ...cloneDeep(interaction),
+      id: interaction.id,
+      day: interaction.day,
+      platformId: interaction.platformId,
+      npcId: interaction.npcId,
+      npcName: interaction.npcName,
+      type: interaction.type,
+      text: interaction.text,
+      ...(effect === undefined ? {} : { effect }),
       authorId,
       attribution,
     })
@@ -434,17 +460,29 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
   /* ---- 4. 榜单：无歧义才转换，异常榜单整体转入只读快照 ---- */
   const migratedLeaderboards: LeaderboardV3[] = []
   const legacyLeaderboards: LegacyLeaderboardSnapshotV3[] = []
+  // 实时榜单内部同一 (平台, 榜单类型) 只能有一份；
+  // v2 旧档本就重复时，首份保留为实时榜单，其余按原顺序转入快照，绝不静默覆盖。
+  const liveBoardKeys = new Set<string>()
   let danglingLeaderboardEntryCount = 0
+  let duplicateLiveBoardCount = 0
 
   for (const board of boardRecords) {
+    const boardKey = `${board.platformId}:${board.boardType}`
     let hasAmbiguousNpcEntry = false
     let hasInvalidEntry = false
     const convertedEntries: LeaderboardEntryV3[] = []
 
     for (const entry of board.entries) {
       if (entry.type === 'player') {
-        // 玩家条目保留原 WriterProject.id 与展示快照
-        convertedEntries.push(cloneDeep(entry))
+        // 玩家条目保留原 WriterProject.id 与展示快照，只保留 v3 已知字段
+        convertedEntries.push({
+          type: 'player',
+          id: entry.id,
+          rank: entry.rank,
+          score: entry.score,
+          title: entry.title,
+          author: entry.author,
+        })
         continue
       }
       if (entry.type !== 'npc') {
@@ -461,14 +499,18 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
         continue
       }
       convertedEntries.push({
-        ...cloneDeep(entry),
         type: 'npc',
         id: bookId,
+        rank: entry.rank,
+        score: entry.score,
+        title: entry.title,
+        author: entry.author,
       })
     }
 
     if (hasAmbiguousNpcEntry || hasInvalidEntry) {
-      // 不猜测归属、不删除原始信息；整张榜单转入只读快照，等待 B3 重算
+      // 不猜测归属、不删除原始信息；整张榜单转入只读快照，等待 B3 重算。
+      // 归属不明优先于重复判定：快照原因要说明内容本身无法安全引用。
       legacyLeaderboards.push({
         platformId: board.platformId,
         boardType: board.boardType,
@@ -481,6 +523,20 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
       continue
     }
 
+    if (liveBoardKeys.has(boardKey)) {
+      // v2 旧档本就重复的实时榜单：首份已在实时榜单，其余无损转入快照
+      duplicateLiveBoardCount++
+      legacyLeaderboards.push({
+        platformId: board.platformId,
+        boardType: board.boardType,
+        updatedDay: board.updatedDay,
+        reason: 'DUPLICATE_LIVE_BOARD',
+        raw: cloneDeep(board),
+      })
+      continue
+    }
+
+    liveBoardKeys.add(boardKey)
     migratedLeaderboards.push({
       platformId: board.platformId,
       boardType: board.boardType,
@@ -495,9 +551,22 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
     books: splits.map((split) => split.book),
     leaderboards: migratedLeaderboards,
     interactions: migratedInteractions,
-    // 传闻与梗趋势只保留原始信息与原顺序
-    rumors: cloneDeep(rumorRecords),
-    memeTrends: cloneDeep(trendRecords),
+    // 传闻与梗趋势只保留原始信息与原顺序（仅映射 v3 已知字段）
+    rumors: rumorRecords.map((item) => ({
+      id: item.id,
+      day: item.day,
+      platformId: item.platformId,
+      text: item.text,
+      involvesPlayer: item.involvesPlayer,
+    })),
+    memeTrends: trendRecords.map((item) => ({
+      memeId: item.memeId,
+      memeName: item.memeName,
+      originBookTitle: item.originBookTitle,
+      heat: item.heat,
+      references: item.references,
+      platformId: item.platformId,
+    })),
     legacyLeaderboards,
   }
 
@@ -529,7 +598,7 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
   }
   if (legacyLeaderboards.length > 0) {
     notes.push(
-      `${legacyLeaderboards.length} 张榜单存在归属不明条目，已转入只读快照并退出正常运行引用`,
+      `${legacyLeaderboards.length} 张榜单已转入只读快照（其中重复实时榜单 ${duplicateLiveBoardCount} 张），原始内容完整保留并退出正常运行引用`,
     )
   }
   if (duplicateInteractionIdCount > 0) {
@@ -559,10 +628,18 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
     danglingInteractionCount,
     convertedLeaderboardCount: migratedLeaderboards.length,
     legacyLeaderboardCount: legacyLeaderboards.length,
+    duplicateLiveBoardCount,
     danglingReferenceCount: danglingInteractionCount + danglingLeaderboardEntryCount,
     duplicateInteractionIdCount,
     duplicateRumorIdCount,
     notes,
+  }
+
+  // ---- 7. 输出边界复验：迁移成功必须同时得到独立 v3 校验通过的完整候选 ----
+  // 校验器只依赖纯结构工具，不反向依赖迁移器，不存在循环依赖。
+  const boundaryCheck = validateGameSaveV3(save)
+  if (!boundaryCheck.valid) {
+    return { ok: false, errors: boundaryCheck.errors }
   }
 
   return { ok: true, save, diagnostics }

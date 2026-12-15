@@ -203,6 +203,31 @@ function hasErrorOn(result: ReturnType<typeof validateGameSaveV3>, fragment: str
   return result.errors.some((error) => error.path.includes(fragment))
 }
 
+/**
+ * 异常输入统一契约：不抛未处理异常、返回 valid:false、至少一条错误路径、不修改输入。
+ * 任何一项不满足都会分别计数失败，便于定位。
+ */
+function expectInvalidWithoutThrow(label: string, input: unknown): void {
+  const before = stableStringify(input)
+  let result: ReturnType<typeof validateGameSaveV3> | null = null
+  let threw = false
+  try {
+    result = validateGameSaveV3(input)
+  } catch {
+    threw = true
+  }
+  assert(!threw, `${label}：校验不抛未处理异常`)
+  assert(
+    result !== null && result.valid === false,
+    `${label}：校验返回 valid:false`,
+  )
+  assert(
+    result !== null && result.errors.length > 0,
+    `${label}：至少给出一条字段级错误路径`,
+  )
+  assert(stableStringify(input) === before, `${label}：传入数据未被修改`)
+}
+
 function ecosystemBytes(ecosystem: unknown): number {
   return utf8Bytes(JSON.stringify(ecosystem))
 }
@@ -1018,7 +1043,7 @@ section('12. v3 校验器错误诊断')
     )
   }
 
-  // 历史快照与当前榜单冲突
+  // 历史快照与实时榜单允许共存（B2 补充修正后的新约束）
   {
     const save = clone(base)
     save.state.platformEcosystem.legacyLeaderboards.push({
@@ -1034,9 +1059,133 @@ section('12. v3 校验器错误诊断')
       },
     })
     const result = validateGameSaveV3(save)
+    assert(result.valid, '昨日异常快照与今日正常实时榜单可共存')
+  }
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.legacyLeaderboards.push({
+      platformId: 'ZHONGDIAN',
+      boardType: 'NEW_BOOK',
+      updatedDay: 7,
+      reason: 'AMBIGUOUS_NPC_ENTRY',
+      raw: {
+        platformId: 'ZHONGDIAN',
+        boardType: 'NEW_BOOK',
+        updatedDay: 7,
+        entries: [entry('npc', 'npc_7', 1, 10)],
+      },
+    })
+    const result = validateGameSaveV3(save)
+    assert(result.valid, '同日历史快照与同日重建实时榜单可共存')
+  }
+
+  // 实时榜单内部重复
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.leaderboards.push(
+      clone(save.state.platformEcosystem.leaderboards[0]),
+    )
+    const result = validateGameSaveV3(save)
     assert(
-      !result.valid && hasErrorOn(result, 'legacyLeaderboards[0]'),
-      '历史快照与当前榜单重复占用被拒绝',
+      !result.valid && hasErrorOn(result, 'leaderboards[1]'),
+      '两份相同平台、相同类型的实时榜单被拒绝',
+    )
+  }
+
+  // 不同平台的相同榜单类型
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.leaderboards.push({
+      platformId: 'KUAIYUE',
+      boardType: 'NEW_BOOK',
+      entries: [entry('npc', save.state.platformEcosystem.books[0].id, 1, 10)],
+      updatedDay: 7,
+    })
+    const result = validateGameSaveV3(save)
+    assert(result.valid, '不同平台的相同榜单类型正常通过')
+  }
+
+  // 快照外壳与 raw 不一致
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.legacyLeaderboards.push({
+      platformId: 'ZHONGDIAN',
+      boardType: 'NEW_BOOK',
+      updatedDay: 8,
+      reason: 'AMBIGUOUS_NPC_ENTRY',
+      raw: {
+        platformId: 'ZHONGDIAN',
+        boardType: 'NEW_BOOK',
+        updatedDay: 7,
+        entries: [entry('npc', 'npc_7', 1, 10)],
+      },
+    })
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'legacyLeaderboards[0].updatedDay'),
+      '快照外层与 raw 日期不一致被拒绝',
+    )
+  }
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.legacyLeaderboards.push({
+      platformId: 'KUAIYUE',
+      boardType: 'NEW_BOOK',
+      updatedDay: 7,
+      reason: 'AMBIGUOUS_NPC_ENTRY',
+      raw: {
+        platformId: 'ZHONGDIAN',
+        boardType: 'NEW_BOOK',
+        updatedDay: 7,
+        entries: [entry('npc', 'npc_7', 1, 10)],
+      },
+    })
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'legacyLeaderboards[0].platformId'),
+      '快照平台不一致被拒绝',
+    )
+  }
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.legacyLeaderboards.push({
+      platformId: 'ZHONGDIAN',
+      boardType: 'RECOMMEND',
+      updatedDay: 7,
+      reason: 'AMBIGUOUS_NPC_ENTRY',
+      raw: {
+        platformId: 'ZHONGDIAN',
+        boardType: 'NEW_BOOK',
+        updatedDay: 7,
+        entries: [entry('npc', 'npc_7', 1, 10)],
+      },
+    })
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'legacyLeaderboards[0].boardType'),
+      '快照榜单类型不一致被拒绝',
+    )
+  }
+
+  // 快照原因必须属于已定义集合
+  {
+    const save = clone(base)
+    save.state.platformEcosystem.legacyLeaderboards.push({
+      platformId: 'ZHONGDIAN',
+      boardType: 'READING',
+      updatedDay: 7,
+      reason: 'SOMETHING_ELSE' as never,
+      raw: {
+        platformId: 'ZHONGDIAN',
+        boardType: 'READING',
+        updatedDay: 7,
+        entries: [entry('npc', 'npc_7', 1, 10)],
+      },
+    })
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'legacyLeaderboards[0].reason'),
+      '未定义的历史快照原因被拒绝',
     )
   }
 
@@ -1081,6 +1230,450 @@ section('12. v3 校验器错误诊断')
     bad.state.platformEcosystem.books[1].authorId = 'npc_missing'
     validateGameSaveV3(bad)
     assert(stableStringify(save) === before, '校验器不修改传入数据')
+  }
+}
+
+/* ============================================================
+ * 12.1 互动身份一致性与 bookRef 语义
+ * ============================================================ */
+
+section('12.1 互动身份一致性与 bookRef 语义')
+{
+  const identityBase = migrateOrThrow(
+    makeSave({
+      npcs: [
+        npc({ id: 'npc_1', name: '甲' }),
+        npc({ id: 'npc_2', name: '乙' }),
+        npc({ id: 'npc_3', name: '丙', status: 'COMPLETED' }),
+      ],
+      interactions: [interaction('interaction_1', 'npc_1')],
+    }),
+  ).save
+  const ecosystem = identityBase.state.platformEcosystem
+  assert(ecosystem.authors.length === 3, '身份一致性基准含三个不同作者')
+
+  // 原有 npcId=a、authorId=a，手工改为 authorId=b（b 存在）
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].authorId = 'npc_2'
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'interactions[0].npcId'),
+      '已归属互动的 npcId 与 authorId 错配被拒绝',
+    )
+  }
+
+  // DANGLING 互动被改成当前真实存在的作者 ID
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].attribution = 'DANGLING'
+    save.state.platformEcosystem.interactions[0].authorId = null
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'interactions[0].npcId'),
+      'DANGLING 互动不得指向当前可唯一归属的作者',
+    )
+  }
+
+  // AMBIGUOUS_DUPLICATE 互动被改成当前真实存在的作者 ID
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].attribution = 'AMBIGUOUS_DUPLICATE'
+    save.state.platformEcosystem.interactions[0].authorId = null
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'interactions[0].npcId'),
+      'AMBIGUOUS_DUPLICATE 互动不得指向有效作者',
+    )
+  }
+
+  // bookRef 指向其他作者的作品
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].bookRef = {
+      bookId: save.state.platformEcosystem.books[1].id,
+    }
+    const result = validateGameSaveV3(save)
+    assert(
+      !result.valid && hasErrorOn(result, 'interactions[0].bookRef.bookId'),
+      'bookRef 指向他人作品时被拒绝',
+    )
+  }
+
+  // bookRef 指向发起者自己的作品
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].bookRef = {
+      bookId: save.state.platformEcosystem.books[0].id,
+    }
+    const result = validateGameSaveV3(save)
+    assert(result.valid, 'bookRef 指向发起者本人作品时通过')
+  }
+
+  // 未归属互动不强制 bookRef 属于任何人（无法推断发起者）
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].attribution = 'DANGLING'
+    save.state.platformEcosystem.interactions[0].authorId = null
+    save.state.platformEcosystem.interactions[0].npcId = 'npc_legacy_only'
+    save.state.platformEcosystem.interactions[0].bookRef = {
+      bookId: save.state.platformEcosystem.books[1].id,
+    }
+    const result = validateGameSaveV3(save)
+    assert(result.valid, '未归属互动的 bookRef 只校验作品存在，不强制归属')
+  }
+
+  // bookRef 结构非法
+  {
+    const save = clone(identityBase)
+    ;(save.state.platformEcosystem.interactions[0] as unknown as Record<string, unknown>).bookRef =
+      null
+    expectInvalidWithoutThrow('bookRef 为 null', clone(save))
+  }
+  {
+    const save = clone(identityBase)
+    save.state.platformEcosystem.interactions[0].bookRef = {} as never
+    expectInvalidWithoutThrow('bookRef 缺少 bookId', clone(save))
+  }
+}
+
+/* ============================================================
+ * 12.2 批量异常输入防护
+ * ============================================================ */
+
+section('12.2 批量异常输入：不抛异常、返回错误路径、不修改输入')
+{
+  const bulkBase = migrateOrThrow(
+    makeSave({
+      npcs: [npc({ id: 'npc_1', name: '甲' }), npc({ id: 'npc_2', name: '乙' })],
+      interactions: [interaction('interaction_1', 'npc_1')],
+      leaderboards: [board('NEW_BOOK', [entry('npc', 'npc_1', 1, 100)])],
+      rumors: [rumor('rumor_1')],
+    }),
+  ).save
+
+  // 1. 删除必需字段
+  {
+    const save = clone(bulkBase)
+    delete (save.state.platformEcosystem.authors[0] as unknown as Record<string, unknown>).id
+    expectInvalidWithoutThrow('删除作者必需字段 id', save)
+  }
+  // 2. null 元素
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.books as unknown[])[0] = null
+    expectInvalidWithoutThrow('作品条目为 null', save)
+  }
+  // 3. 空数组
+  {
+    const save = clone(bulkBase)
+    save.state.platformEcosystem.authors = []
+    expectInvalidWithoutThrow('作者数组为空但作品仍引用作者', save)
+  }
+  // 4. 空对象元素
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.authors as unknown[])[0] = {}
+    expectInvalidWithoutThrow('作者条目为空对象', save)
+  }
+  // 5. 数组替换为对象
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem as unknown as Record<string, unknown>).books = {}
+    expectInvalidWithoutThrow('生态数组被替换为对象', save)
+  }
+  // 6. 对象替换为字符串
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.authors as unknown[])[0] = 'oops'
+    expectInvalidWithoutThrow('作者条目被替换为字符串', save)
+  }
+  // 7. 数字替换为布尔值
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.books[0] as unknown as Record<string, unknown>).hype = true
+    expectInvalidWithoutThrow('作品数值字段被替换为布尔值', save)
+  }
+  // 8. 嵌套字段损坏
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.interactions[0].effect as unknown as Record<string, unknown>).hype =
+      'high'
+    expectInvalidWithoutThrow('互动 effect 嵌套字段损坏', save)
+  }
+  // 9. 多个字段同时损坏
+  {
+    const save = clone(bulkBase)
+    const book = save.state.platformEcosystem.books[0] as unknown as Record<string, unknown>
+    book.quality = null
+    book.status = 'PAUSED'
+    expectInvalidWithoutThrow('同一作品多个字段同时损坏', save)
+  }
+  // 10. 数组元素为 null（榜单条目）
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.leaderboards[0].entries as unknown[]).push(null)
+    expectInvalidWithoutThrow('榜单条目为 null', save)
+  }
+  // 11. 缺少互动 npcId
+  {
+    const save = clone(bulkBase)
+    delete (save.state.platformEcosystem.interactions[0] as unknown as Record<string, unknown>).npcId
+    expectInvalidWithoutThrow('互动缺少 npcId', save)
+  }
+  // 12. bookRef 为 null
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.interactions[0] as unknown as Record<string, unknown>).bookRef =
+      null
+    expectInvalidWithoutThrow('互动 bookRef 为 null', save)
+  }
+  // 13. bookRef 缺少 bookId
+  {
+    const save = clone(bulkBase)
+    save.state.platformEcosystem.interactions[0].bookRef = {} as never
+    expectInvalidWithoutThrow('互动 bookRef 缺少 bookId', save)
+  }
+  // 14. 历史榜单 raw 损坏
+  {
+    const save = clone(bulkBase)
+    save.state.platformEcosystem.legacyLeaderboards.push({
+      platformId: 'ZHONGDIAN',
+      boardType: 'READING',
+      updatedDay: 3,
+      reason: 'AMBIGUOUS_NPC_ENTRY',
+      raw: 'broken' as never,
+    })
+    expectInvalidWithoutThrow('历史榜单 raw 损坏', save)
+  }
+  // 15. 作者与作品指针字段类型异常
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.authors[0] as unknown as Record<string, unknown>).activeBookId =
+      42
+    expectInvalidWithoutThrow('作者 activeBookId 类型异常', save)
+  }
+  {
+    const save = clone(bulkBase)
+    ;(save.state.platformEcosystem.books[0] as unknown as Record<string, unknown>).authorId = 7
+    expectInvalidWithoutThrow('作品 authorId 类型异常', save)
+  }
+  // 16. 顶层结构异常
+  expectInvalidWithoutThrow('顶层为 null', null)
+  expectInvalidWithoutThrow('顶层为字符串', 'not-a-save')
+  expectInvalidWithoutThrow('state 为 null', { ...clone(bulkBase), state: null })
+  expectInvalidWithoutThrow('平台生态为数组', {
+    ...clone(bulkBase),
+    state: { ...bulkBase.state, platformEcosystem: [] },
+  })
+}
+
+/* ============================================================
+ * 12.3 v2 合法输入与 v3 校验一致性
+ * ============================================================ */
+
+section('12.3 v2 合法输入与 v3 校验一致性')
+{
+  // 空字符串互动旧编号
+  {
+    const save = makeSave({
+      npcs: [npc({ id: 'npc_1' })],
+      interactions: [interaction('interaction_1', '')],
+    })
+    assert(validateGameSave(save).valid, 'v2 允许空字符串互动旧编号')
+    const migrated = migrateOrThrow(save)
+    const check = validateGameSaveV3(migrated.save)
+    const migratedInteraction = migrated.save.state.platformEcosystem.interactions[0]
+    assert(check.valid, '空字符串旧编号迁移后仍通过 v3 校验')
+    assert(
+      migratedInteraction.attribution === 'DANGLING' &&
+        migratedInteraction.npcId === '' &&
+        migratedInteraction.authorId === null,
+      '空字符串旧编号按 DANGLING 原样保留',
+    )
+  }
+
+  // 空字符串 NPC 作者编号 + 对应互动
+  {
+    const save = makeSave({
+      npcs: [npc({ id: '', name: '空号作者' })],
+      interactions: [interaction('interaction_1', '')],
+    })
+    assert(validateGameSave(save).valid, 'v2 允许空字符串 NPC 编号')
+    const migrated = migrateOrThrow(save)
+    const migratedInteraction = migrated.save.state.platformEcosystem.interactions[0]
+    assert(validateGameSaveV3(migrated.save).valid, '空字符串作者编号迁移后仍合法')
+    assert(
+      migratedInteraction.attribution === 'AUTHOR' &&
+        migratedInteraction.authorId === '' &&
+        migratedInteraction.npcId === '',
+      '空字符串作者编号的互动归属与旧编号一致',
+    )
+  }
+
+  // v2 旧档本就重复的实时榜单
+  {
+    const firstBoard = board('NEW_BOOK', [entry('npc', 'npc_1', 1, 90)], 'ZHONGDIAN', 7)
+    const secondBoard = board(
+      'NEW_BOOK',
+      [entry('npc', 'npc_1', 2, 80, '《旧书》', '同名作者')],
+      'ZHONGDIAN',
+      8,
+    )
+    const save = makeSave({
+      npcs: [npc({ id: 'npc_1' })],
+      leaderboards: [firstBoard, secondBoard],
+    })
+    assert(validateGameSave(save).valid, 'v2 允许同平台同类型重复榜单')
+    const migrated = migrateOrThrow(save)
+    const { leaderboards, legacyLeaderboards } = migrated.save.state.platformEcosystem
+    assert(leaderboards.length === 1, '重复实时榜单只保留首份为实时榜单')
+    assert(
+      legacyLeaderboards.length === 1 &&
+        legacyLeaderboards[0].reason === 'DUPLICATE_LIVE_BOARD',
+      '其余重复实时榜单以明确原因转入只读快照',
+    )
+    assert(
+      stableStringify(legacyLeaderboards[0].raw) === stableStringify(secondBoard),
+      '重复实时榜单原始内容完整保留，未静默覆盖',
+    )
+    assert(migrated.diagnostics.duplicateLiveBoardCount === 1, '诊断报告重复实时榜单数量')
+    assert(validateGameSaveV3(migrated.save).valid, '重复实时榜单迁移后为合法 v3')
+  }
+
+  // 同一平台同一类型同时存在正常榜单与异常榜单
+  {
+    const normalBoard = board('NEW_BOOK', [entry('npc', 'npc_1', 1, 95)], 'ZHONGDIAN', 7)
+    const abnormalBoard = board(
+      'NEW_BOOK',
+      [entry('npc', 'npc_404', 1, 60, '《幽灵书》', '幽灵')],
+      'ZHONGDIAN',
+      7,
+    )
+    const save = makeSave({
+      npcs: [npc({ id: 'npc_1' })],
+      leaderboards: [normalBoard, abnormalBoard],
+    })
+    assert(validateGameSave(save).valid, 'v2 允许同平台同类型的正常与异常榜单并存')
+    const migrated = migrateOrThrow(save)
+    const { leaderboards, legacyLeaderboards } = migrated.save.state.platformEcosystem
+    assert(
+      leaderboards.length === 1 && leaderboards[0].updatedDay === 7,
+      '正常榜单保留为实时榜单',
+    )
+    assert(
+      legacyLeaderboards.length === 1 &&
+        legacyLeaderboards[0].reason === 'AMBIGUOUS_NPC_ENTRY' &&
+        stableStringify(legacyLeaderboards[0].raw) === stableStringify(abnormalBoard),
+      '同类型异常榜单按原内容进入只读快照',
+    )
+    assert(validateGameSaveV3(migrated.save).valid, '正常与异常同类型榜单并存时迁移结果合法')
+  }
+
+  // 快照在校验、迁移与 JSON 往返后保持不变
+  {
+    const save = makeSave({
+      npcs: [npc({ id: 'npc_1' }), npc({ id: 'npc_7' }), npc({ id: 'npc_7' })],
+      leaderboards: [
+        board('MONTHLY_TICKET', [entry('npc', 'npc_7', 1, 70)], 'ZHONGDIAN', 5),
+      ],
+    })
+    const firstMigration = migrateOrThrow(save)
+    const snapshotBefore = stableStringify(
+      firstMigration.save.state.platformEcosystem.legacyLeaderboards,
+    )
+    validateGameSaveV3(firstMigration.save)
+    assert(
+      stableStringify(firstMigration.save.state.platformEcosystem.legacyLeaderboards) ===
+        snapshotBefore,
+      '校验过程不改变原始快照内容',
+    )
+
+    const secondMigration = migrateOrThrow(save)
+    assert(
+      stableStringify(secondMigration.save.state.platformEcosystem.legacyLeaderboards) ===
+        snapshotBefore,
+      '同一世界多次迁移后快照内容一致',
+    )
+
+    const roundTrip = JSON.parse(
+      serializeSave(firstMigration.save as unknown as GameSave),
+    ) as GameSaveV3
+    assert(validateGameSaveV3(roundTrip).valid, 'JSON 往返后的快照仍通过校验')
+    assert(
+      stableStringify(roundTrip.state.platformEcosystem.legacyLeaderboards) === snapshotBefore,
+      'JSON 往返后快照仍然保留且内容不变',
+    )
+  }
+
+  // 迁移成功必然通过独立 v3 校验（输出边界复验）
+  {
+    const samples = [
+      makeSave(),
+      makeSave({ npcs: [npc({ id: 'npc_1' }), npc({ id: 'npc_1' })] }),
+      makeSave({
+        npcs: [npc({ id: 'npc_1' })],
+        leaderboards: [board('READING', [entry('npc', 'npc_404', 1, 10)])],
+      }),
+    ]
+    const allConsistent = samples.every((sample) => {
+      const migrated = migrateV2ToV3(sample)
+      if (!migrated.ok) return false
+      return validateGameSaveV3(migrated.save).valid
+    })
+    assert(allConsistent, '迁移成功时输出必然通过独立 v3 校验')
+  }
+
+  // v2 允许、v3 结构更严格：旧档中的未知附加字段不阻断迁移
+  {
+    const npcWithExtra = {
+      ...npc({ id: 'npc_1' }),
+      legacyExtraField: '旧档附加字段',
+    } as unknown as NPCCreator
+    const interactionWithExtra = {
+      ...interaction('interaction_1', 'npc_1'),
+      legacyExtraField: 123,
+    } as unknown as NPCInteraction
+    const boardWithExtra = {
+      ...board('NEW_BOOK', [
+        {
+          ...entry('npc', 'npc_404', 1, 10),
+          legacyEntryField: '旧条目字段',
+        } as unknown as ReturnType<typeof entry>,
+      ]),
+      legacyBoardField: '旧榜单字段',
+    } as unknown as Leaderboard
+    const rumorWithExtra = {
+      ...rumor('rumor_1'),
+      legacyRumorField: true,
+    } as unknown as PlatformRumor
+    const save = makeSave({
+      npcs: [npcWithExtra],
+      interactions: [interactionWithExtra],
+      leaderboards: [boardWithExtra],
+      rumors: [rumorWithExtra],
+    })
+    assert(validateGameSave(save).valid, 'v2 允许旧档存在未知附加字段')
+    const migrated = migrateOrThrow(save)
+    const eco = migrated.save.state.platformEcosystem
+    assert(validateGameSaveV3(migrated.save).valid, '带未知附加字段的旧档仍可迁移为合法 v3')
+    assert(
+      eco.authors[0].penName === '同名作者' && eco.books[0].wordCount === 100_000,
+      '未知附加字段不影响已定义字段的无损转换',
+    )
+    assert(
+      eco.interactions[0].npcId === 'npc_1' && eco.interactions[0].text === interactionWithExtra.text,
+      '互动已定义字段完整保留',
+    )
+    assert(
+      eco.legacyLeaderboards.length === 1 &&
+        eco.legacyLeaderboards[0].raw.entries[0].id === 'npc_404',
+      '异常榜单原始快照保留旧编号与旧字段',
+    )
+    assert(
+      eco.rumors[0].text === rumorWithExtra.text,
+      '传闻已定义字段完整保留',
+    )
   }
 }
 
