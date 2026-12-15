@@ -100,8 +100,15 @@ const { createDefaultLegacyProfile } = await import('../src/data/legacy')
 const { generateInitialNpcs } = await import('../src/engine/platformEngine')
 const { migrateV2ToV3 } = await import('../src/save/platformMigrationV3')
 const { simulatePlatformDailyV3 } = await import('../src/engine/platformEngineV3')
-const { worldSaveKeys, WORLD_REGISTRY_PRIMARY_KEY, WORLD_REGISTRY_TEMP_KEY } =
-  await import('../src/save/saveKeys')
+const {
+  worldSaveKeys,
+  WORLD_REGISTRY_PRIMARY_KEY,
+  WORLD_REGISTRY_TEMP_KEY,
+  MIGRATION_PROGRESS_KEY,
+  MIGRATION_TARGET_WORLD_ID,
+  OLD_SAVE_PRIMARY_KEY,
+  OLD_LEGACY_KEY,
+} = await import('../src/save/saveKeys')
 const {
   clone,
   createSeededRandom,
@@ -1607,6 +1614,201 @@ runInvalidSimulationCase('未归属互动携带作品引用', (broken) => {
     bookRef: { bookId: broken.books[0].id },
   })
 })
+
+/* ============================================================
+ * M. 候选启动隔离：只有旧单档 + 旧遗产时不触发迁移
+ * ============================================================ */
+
+section('M. 候选启动隔离：只有旧单档时不触发迁移')
+
+/**
+ * 夹具：仅预置合法旧单档与旧遗产，清空世界登记与迁移记录，并清除启动缓存。
+ * 若启动链误入 W1-C 迁移闸门，就会在这里创建世界并写入归档 / 迁移 key。
+ */
+function seedLegacySingleSaveFixture() {
+  g.localStorage.clear()
+  resetWorldBoot()
+  const save = makeBaseSave()
+  realStorage.setItem(OLD_SAVE_PRIMARY_KEY, JSON.stringify(save))
+  realStorage.setItem(OLD_LEGACY_KEY, JSON.stringify(createDefaultLegacyProfile()))
+  return save
+}
+
+/** 世界 / 登记 / 迁移相关 key 在本夹具中必须一个都不存在 */
+function worldOrMigrationKeys(raw: Record<string, string>): string[] {
+  return Object.keys(raw).filter(
+    (key) =>
+      key === WORLD_REGISTRY_PRIMARY_KEY ||
+      key === WORLD_REGISTRY_TEMP_KEY ||
+      key === MIGRATION_PROGRESS_KEY ||
+      key.startsWith('freelancer-survival-world-'),
+  )
+}
+
+{
+  const fixtureSave = seedLegacySingleSaveFixture()
+  const ecosystem = makeCandidateEcosystem(fixtureSave)
+
+  const beforeRaw = snapshotStorage()
+  resetStorageLog()
+
+  const hook = mountHook({ candidatePlatformRuntimeV3: { ecosystem } })
+  try {
+    assert(
+      hook.current.bootStatus === 'no_world',
+      `M1 候选首次挂载被明确拒绝（bootStatus=no_world，未回落到正式启动）：实际 ${hook.current.bootStatus}`,
+    )
+    assert(
+      storageWrites.length === 0 && storageDeletes.length === 0,
+      `M2 候选首次挂载零写入零删除（写入 ${storageWrites.length}，删除 ${storageDeletes.length}）`,
+    )
+    const afterMount = snapshotStorage()
+    const changed = Object.keys({ ...beforeRaw, ...afterMount }).filter(
+      (key) => beforeRaw[key] !== afterMount[key],
+    )
+    assert(
+      changed.length === 0,
+      `M3 旧单档与旧遗产字节在首次挂载后完全不变${
+        changed.length > 0 ? `（变化：${changed.join('、')}）` : ''
+      }`,
+    )
+    assert(
+      worldOrMigrationKeys(afterMount).length === 0 &&
+        Object.keys(afterMount).length === 2,
+      `M4 首次挂载未创建任何世界 / 登记 / 迁移 key（当前 key：${Object.keys(afterMount).join('、')}）`,
+    )
+    assert(
+      hook.current.platformEcosystemV3 === ecosystem,
+      'M5 候选生态仍为注入对象（未从旧档迁移出新生态）',
+    )
+
+    resetStorageLog()
+    hook.call((current) => current.refreshWorldBoot())
+
+    assert(
+      hook.current.bootStatus === 'no_world',
+      `M6 候选显式刷新后仍被拒绝（bootStatus=no_world）：实际 ${hook.current.bootStatus}`,
+    )
+    assert(
+      storageWrites.length === 0 && storageDeletes.length === 0,
+      `M7 候选显式刷新零写入零删除（写入 ${storageWrites.length}，删除 ${storageDeletes.length}）`,
+    )
+    const afterRefresh = snapshotStorage()
+    const changedAfterRefresh = Object.keys({ ...beforeRaw, ...afterRefresh }).filter(
+      (key) => beforeRaw[key] !== afterRefresh[key],
+    )
+    assert(
+      changedAfterRefresh.length === 0,
+      `M8 显式刷新后旧单档与旧遗产字节完全不变${
+        changedAfterRefresh.length > 0
+          ? `（变化：${changedAfterRefresh.join('、')}）`
+          : ''
+      }`,
+    )
+    assert(
+      worldOrMigrationKeys(afterRefresh).length === 0,
+      'M9 显式刷新后仍未创建任何世界 / 登记 / 迁移 key',
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+/* 显式注入隔离启动结果：不读存储也能启动，验证注入通道本身 */
+{
+  g.localStorage.clear()
+  resetWorldBoot()
+  const save = makeBaseSave()
+  const ecosystem = makeCandidateEcosystem(clone(save))
+  const injectedBoot = {
+    status: 'restored',
+    worldId: WORLD_ID,
+    meta: makeMeta(),
+    save: {
+      status: 'valid',
+      source: 'primary',
+      needsPromotion: false,
+      data: save,
+    },
+    legacy: {
+      status: 'valid',
+      source: 'primary',
+      needsPromotion: false,
+      data: createDefaultLegacyProfile(),
+    },
+    chainState: { chain: null, stepId: null, depth: 0 },
+    ending: null,
+  }
+  resetStorageLog()
+
+  const hook = mountHook({
+    candidatePlatformRuntimeV3: { ecosystem },
+    candidateBootV3: injectedBoot,
+  })
+  try {
+    assert(
+      hook.current.bootStatus === 'restored' && hook.current.runId === save.runId,
+      'M10 显式注入的启动结果生效（存储完全为空也能启动，无正式启动回落）',
+    )
+    assert(
+      storageWrites.length === 0 &&
+        storageDeletes.length === 0 &&
+        Object.keys(snapshotStorage()).length === 0,
+      `M11 显式注入时零存储依赖：写入 ${storageWrites.length}、删除 ${storageDeletes.length}、新增 key ${Object.keys(snapshotStorage()).length}`,
+    )
+  } finally {
+    hook.unmount()
+  }
+}
+
+/* ============================================================
+ * N. 同一夹具下的正式 v2 启动（W1-C 迁移保持原样）
+ * ============================================================ */
+
+section('N. 同一夹具下的正式 v2 启动（W1-C 迁移保持原样）')
+
+{
+  const fixtureSave = seedLegacySingleSaveFixture()
+  const oldSaveRaw = realStorage.getItem(OLD_SAVE_PRIMARY_KEY)
+  const oldLegacyRaw = realStorage.getItem(OLD_LEGACY_KEY)
+  resetStorageLog()
+
+  const hook = mountHook()
+  try {
+    assert(
+      hook.current.bootStatus === 'restored',
+      `N1 正式 v2 正常完成迁移并恢复存档：实际 ${hook.current.bootStatus}`,
+    )
+    assert(
+      hook.current.runId === fixtureSave.runId,
+      'N2 恢复到的是同一份旧单档内容（runId 一致）',
+    )
+    const worldKeys = worldSaveKeys(MIGRATION_TARGET_WORLD_ID)
+    assert(
+      realStorage.getItem(worldKeys.primary) !== null,
+      'N3 正式 v2 已创建迁移目标世界的主存档',
+    )
+    assert(
+      realStorage.getItem(WORLD_REGISTRY_PRIMARY_KEY) !== null,
+      'N4 正式 v2 已创建世界登记',
+    )
+    assert(
+      realStorage.getItem(MIGRATION_PROGRESS_KEY) !== null,
+      'N5 正式 v2 已写入迁移进度记录',
+    )
+    assert(
+      realStorage.getItem(OLD_SAVE_PRIMARY_KEY) === oldSaveRaw &&
+        realStorage.getItem(OLD_LEGACY_KEY) === oldLegacyRaw,
+      'N6 正式 v2 迁移不删除、不改写旧单档与旧遗产',
+    )
+    assert(
+      storageWrites.length > 0,
+      `N7 正式 v2 迁移确实写了存储（写入 ${storageWrites.length} 次）`,
+    )
+  } finally {
+    hook.unmount()
+  }
+}
 
 console.error = originalConsoleError
 console.log(`\n=== P3-B1-B3c 真实 Hook v3 候选运行链：${passed} 通过，${failed} 失败 ===`)

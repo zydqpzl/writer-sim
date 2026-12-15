@@ -15,6 +15,8 @@
  * - restored（W1-D3-B2）只在 registry / save / legacy 全部为稳定 primary 时产出，
  *   恢复所需的严格校验（结算幂等、结局、事件链）必须在本模块内完成；
  *   任何 temp / 待提升 / 警告状态一律阻断，不做自动提升或修复。
+ * - 隔离的候选 v3 运行链走 runWorldBootSyncReadOnly：跳过第 1 步迁移闸门，
+ *   只执行第 2~5 步只读解析，避免因旧单存档存在而写入任何 key。
  *
  * 单飞策略：
  * - 所有存储 API 同步，故同步入口通过模块级结果缓存实现“同一轮复用”；
@@ -259,6 +261,20 @@ function bootInternal(): WorldBootResult {
     }
   }
 
+  return resolveWorldBootAfterMigration()
+}
+
+/**
+ * 迁移闸门之后的世界解析（严格只读）。
+ *
+ * 只读探测世界索引、当前世界、存档与遗产，不写入任何 key：
+ * 不创建世界、不写迁移进度、不提升临时 key、不删除任何数据。
+ *
+ * 两条启动链共用本函数：
+ * - 正式 v2：runWorldBootSync（先跑 W1-C 迁移闸门）；
+ * - 隔离的候选 v3：runWorldBootSyncReadOnly（跳过迁移闸门，只读解析）。
+ */
+function resolveWorldBootAfterMigration(): WorldBootResult {
   // 2. 只读探测世界索引
   const registryProbe = probeWorldRegistry()
 
@@ -458,6 +474,7 @@ function bootInternal(): WorldBootResult {
 // ---------------------------------------------------------------------------
 
 let cachedResult: WorldBootResult | null = null
+let cachedReadOnlyResult: WorldBootResult | null = null
 let inFlight: Promise<WorldBootResult> | null = null
 
 /**
@@ -470,6 +487,21 @@ export function runWorldBootSync(): WorldBootResult {
   if (cachedResult) return cachedResult
   cachedResult = bootInternal()
   return cachedResult
+}
+
+/**
+ * 只读启动入口（隔离的候选 v3 运行链使用）。
+ *
+ * 与 runWorldBootSync 的唯一差别是**不进入 W1-C 迁移闸门**：
+ * 候选运行链不得因为旧单存档存在而创建世界、写迁移进度或改写任何 key。
+ * 解析阶段本身严格只读（与正式链共用 resolveWorldBootAfterMigration）。
+ *
+ * 缓存独立于正式启动结果，互不污染；resetWorldBoot 会同时清空两者。
+ */
+export function runWorldBootSyncReadOnly(): WorldBootResult {
+  if (cachedReadOnlyResult) return cachedReadOnlyResult
+  cachedReadOnlyResult = resolveWorldBootAfterMigration()
+  return cachedReadOnlyResult
 }
 
 /**
@@ -496,5 +528,6 @@ export function runWorldBoot(): Promise<WorldBootResult> {
  */
 export function resetWorldBoot(): void {
   cachedResult = null
+  cachedReadOnlyResult = null
   inFlight = null
 }

@@ -104,7 +104,7 @@ import {
 } from '../save/worldSession'
 import type { SaveRequestIdentity } from '../save/worldSession'
 import type { GameSave } from '../save/saveTypes'
-import { resetWorldBoot, runWorldBootSync } from '../save/worldBoot'
+import { resetWorldBoot, runWorldBootSync, runWorldBootSyncReadOnly } from '../save/worldBoot'
 import type { WorldBootResult } from '../save/worldBoot'
 import { computeStartState } from '../save/newRunSnapshot'
 import {
@@ -469,6 +469,15 @@ export interface CandidatePlatformRuntimeV3 {
 export interface UseGameOptions {
   /** 仅在隔离测试中提供；提供即切换到 v3 候选运行链 */
   candidatePlatformRuntimeV3?: CandidatePlatformRuntimeV3
+  /**
+   * 候选 v3 运行链的启动结果（纯内存注入，仅隔离测试使用）。
+   *
+   * 提供后启动完全不再读取存储；不提供时改为走只读启动入口
+   * （`runWorldBootSyncReadOnly`），仍不进入 W1-C 迁移闸门。
+   * 两者都不可用时由只读解析给出阻断结果（如 no_world / registry_error），
+   * 绝不回落到正式 v2 启动（`runWorldBootSync`）。
+   */
+  candidateBootV3?: WorldBootResult
 }
 
 /** 失败日结的运行态记录（不进入 GameState、不写入存档） */
@@ -675,6 +684,10 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const candidateRuntimeRef = useRef<CandidatePlatformRuntimeV3 | null>(
     options?.candidatePlatformRuntimeV3 ?? null,
   )
+  // 候选启动结果只读一次：注入值优先，缺省时由只读启动入口解析
+  const candidateBootRef = useRef<WorldBootResult | null>(
+    options?.candidateBootV3 ?? null,
+  )
   const platformRuntimeKind: PlatformRuntimeKind =
     candidateRuntimeRef.current === null ? 'v2' : 'candidate-v3'
   // v3 候选模式下 GameState.platformEcosystem 只保留空壳占位，不承载第二份经营数据
@@ -693,7 +706,13 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const bootInit = useMemo<BootInit>(() => {
     // W1-D1：迁移闸门 → 只读索引探测 → 当前世界解析 → 存档/遗产只读探测
     // 不再直接读取旧单存档；所有结果均不开放可写游戏运行态。
-    const boot = runWorldBootSync()
+    //
+    // 候选 v3 隔离：绝不调用 runWorldBootSync（其迁移闸门会写存储）。
+    // 只接受「显式注入的启动结果」或「只读启动入口」；两者都不产生可用世界时
+    // 保持阻断状态（no_world / registry_error / world_data_error），不回落正式启动。
+    const boot = isCandidateV3
+      ? (candidateBootRef.current ?? runWorldBootSyncReadOnly())
+      : runWorldBootSync()
 
     switch (boot.status) {
       case 'new_game':
@@ -748,7 +767,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
           worldBoot: boot,
         }
     }
-  }, [bootVersion]) // 仅在首次渲染或显式刷新启动时执行
+  }, [bootVersion, isCandidateV3]) // 仅在首次渲染或显式刷新启动时执行
 
   // 遗产来源：正常启动（new_game / restored）一律使用当前世界启动探测得到的遗产。
   // 阻断状态不进入游戏，运行时占位使用默认构造函数，
@@ -888,6 +907,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     currentIdentityRef.current = null
     setSessionId(null)
     setWorldId(null)
+    // 仅清空内存中的启动缓存，不触碰存储。候选 v3 刷新后仍只走
+    // 「注入的启动结果 / 只读启动入口」，不会进入 W1-C 迁移闸门。
     resetWorldBoot()
     // 同步推进代次：刷新前创建的 restart / dismissSaveError 闭包立即失效
     bumpLifecycleEpoch()
