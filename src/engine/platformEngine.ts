@@ -2,6 +2,7 @@
 
 import { getTrendMatches } from '../data/marketTrends'
 import { PLATFORMS } from '../data/platforms'
+import { createSequentialEntityIdAllocator } from './entityIdAllocator'
 import type {
   BoardType,
   Leaderboard,
@@ -26,35 +27,13 @@ type PlatformEntityIdPrefix = 'npc' | 'rumor' | 'interaction'
 
 /**
  * 根据当前保留的记录建立局部 ID 分配器。
- * 每次初始化或每日模拟只扫描一次；序号用 BigInt 递增，避免超大旧编号精度碰撞。
- * 非标准 ID 仍进入占用集合，但不参与序号计算。
+ * 具体规则见 entityIdAllocator：只把规范编号纳入序号计算，BigInt 递增，非标准 ID 仅占位。
  */
 export function createPlatformEntityIdAllocator(
   prefix: PlatformEntityIdPrefix,
   existingIds: Iterable<string>,
 ): () => string {
-  const occupied = new Set(existingIds)
-  const canonicalId = new RegExp(`^${prefix}_([1-9]\\d*)$`)
-  let maximum = 0n
-
-  for (const id of occupied) {
-    const match = canonicalId.exec(id)
-    if (!match) continue
-    const sequence = BigInt(match[1])
-    if (sequence > maximum) maximum = sequence
-  }
-
-  let next = maximum + 1n
-  return () => {
-    let id = `${prefix}_${next}`
-    while (occupied.has(id)) {
-      next += 1n
-      id = `${prefix}_${next}`
-    }
-    next += 1n
-    occupied.add(id)
-    return id
-  }
+  return createSequentialEntityIdAllocator(prefix, existingIds)
 }
 
 /* ============================================================
