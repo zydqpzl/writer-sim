@@ -22,7 +22,7 @@ import {
 } from '../save/v3Authority'
 import type { V3CommitOptions } from '../save/v3Authority'
 import { worldSaveKeys, worldSaveKeysV3 } from '../save/saveKeys'
-import { commitV3Save, clearV3Save, readV3Legacy, readV3Save, writeV3Legacy } from '../save/v3SaveCommit'
+import { commitV3Save, clearV3Save, readV3Legacy, readV3Save, restartV3Run, settleV3Run, writeV3Legacy } from '../save/v3SaveCommit'
 import type { GameSaveV3 } from '../save/saveTypesV3'
 import type { LegacyProfile } from '../data/legacy'
 
@@ -60,10 +60,38 @@ interface HarnessApi {
     baseRevision: number,
     baseRunId: string | null,
   ) => unknown
+  /** 提交一版 v3 存档，并注入指定步骤的写入失败（故障恢复用例） */
+  commitSaveWithFault: (
+    worldId: string,
+    save: GameSaveV3,
+    baseRevision: number,
+    baseRunId: string | null,
+    failAt: 'prev_write' | 'temp_write' | 'primary_write' | 'authority_write',
+  ) => unknown
   /** 清档（提交「无进行中存局」） */
   clearSave: (worldId: string, baseRevision: number) => unknown
   /** 写入 v3 独占遗产 */
   writeLegacy: (worldId: string, profile: LegacyProfile) => unknown
+  /** 写入 v3 遗产，并注入遗产副本 / 遗产提交点写入失败 */
+  writeLegacyWithFault: (
+    worldId: string,
+    profile: LegacyProfile,
+    failAt: 'legacy_write' | 'authority_write',
+  ) => unknown
+  /** 重开整单操作（锁内核对 worldId / runId / 提交版本） */
+  restartRun: (
+    worldId: string,
+    baseRevision: number,
+    baseRunId: string | null,
+    legacy: LegacyProfile | null,
+  ) => unknown
+  /** 结算整单操作（锁内核对 worldId / runId / 提交版本） */
+  settleRun: (
+    worldId: string,
+    baseRevision: number,
+    baseRunId: string | null,
+    legacy: LegacyProfile,
+  ) => unknown
   /** 读取 v3 独占遗产 */
   legacy: (worldId: string) => unknown
 }
@@ -173,8 +201,21 @@ const api: HarnessApi = {
       baseRunId,
       runId: save.runId,
     }),
+  commitSaveWithFault: (worldId, save, baseRevision, baseRunId, failAt) =>
+    commitV3Save(worldId, save, {
+      baseRevision,
+      baseRunId,
+      runId: save.runId,
+      failAt,
+    }),
   clearSave: (worldId, baseRevision) => clearV3Save(worldId, baseRevision),
   writeLegacy: (worldId, profile) => writeV3Legacy(worldId, profile),
+  writeLegacyWithFault: (worldId, profile, failAt) =>
+    writeV3Legacy(worldId, profile, { failAt }),
+  restartRun: (worldId, baseRevision, baseRunId, legacy) =>
+    restartV3Run(worldId, { baseRevision, baseRunId, legacy }),
+  settleRun: (worldId, baseRevision, baseRunId, legacy) =>
+    settleV3Run(worldId, { baseRevision, baseRunId, legacy }),
   legacy: (worldId) => {
     const result = readV3Legacy(worldId)
     if (result.status !== 'ok') return result

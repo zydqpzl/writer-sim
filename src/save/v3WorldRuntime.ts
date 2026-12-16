@@ -31,7 +31,7 @@ import {
   WORLD_INDEX_V3_SCHEMA_VERSION,
 } from './v3Authority'
 import type { V3AuthorityRecord, WorldIndexV3 } from './v3Authority'
-import { readV3Legacy, readV3Save, writeV3Legacy } from './v3SaveCommit'
+import { readV3Legacy, readV3Save } from './v3SaveCommit'
 import { probeWorldRegistry } from './worldProbe'
 import { setCurrentWorld } from './worldLifecycle'
 import { CANDIDATE_V3_SCHEMA_VERSION } from './saveTypesV3'
@@ -106,6 +106,8 @@ export type V3BootResult =
       runId: string
       legacy: LegacyProfile
       recoveredFrom: 'primary' | 'prev'
+      /** 遗产是否从上一份已提交副本恢复（遗产提交中断后的恢复） */
+      legacyRecoveredFrom: 'primary' | 'prev'
       /** 已按事件链定义严格校验的进度 */
       chainState: {
         chain: EventChain | null
@@ -378,13 +380,15 @@ function resolveWorldV3(worldId: string): V3BootResult {
     runId: save.runId,
     legacy: legacy.profile,
     recoveredFrom: save.recoveredFrom,
+    legacyRecoveredFrom: legacy.recoveredFrom,
     chainState: {
       chain: chainCheck.chain,
       stepId: chainCheck.stepId,
       depth: chainCheck.depth,
     },
     ending,
-    warnings: save.warnings,
+    // 存局与遗产的恢复警告都上抛：恢复发生过就是明确事件，不静默隐藏
+    warnings: [...save.warnings, ...legacy.warnings],
   }
 }
 
@@ -641,16 +645,6 @@ export async function upgradeWorldToV3(worldId: string): Promise<UpgradeWorldRes
     revision: save.revision,
     warnings,
   }
-}
-
-/** 首次运行某世界的新人生时，把该世界遗产写入 v3（供重启门与测试复用） */
-export async function persistV3Legacy(
-  worldId: string,
-  profile: LegacyProfile,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const result = await writeV3Legacy(worldId, profile)
-  if (result.status === 'blocked') return { ok: false, error: result.error }
-  return { ok: true }
 }
 
 /** 只读探测：该世界当前是否有进行中的 v3 存局（供 UI 展示） */

@@ -122,10 +122,14 @@ import {
   selectRuntimeWorld,
   createV3World as createV3WorldRuntime,
   upgradeWorldToV3,
-  persistV3Legacy,
 } from '../save/v3WorldRuntime'
 import type { V3BootResult } from '../save/v3WorldRuntime'
-import { commitV3Save, clearV3Save } from '../save/v3SaveCommit'
+import {
+  commitV3Save,
+  clearV3Save,
+  restartV3Run,
+  settleV3Run,
+} from '../save/v3SaveCommit'
 import type { V3SaveCommitResult } from '../save/v3SaveCommit'
 import { restoreV2Backup, setCurrentWorldV3 } from '../save/v3Authority'
 import { setCurrentWorld } from '../save/worldLifecycle'
@@ -1873,32 +1877,35 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         return commitNewRun(nextSetup, nextState, opening, consumed)
       }
 
-      // 2b. v3：携带卡写入 v3 独占遗产副本（不回写旧版遗产），
-      //     再把当前世界的旧存局清成「无进行中存局」；
-      //     任一失败都不提交新局运行态，旧存档仍可恢复。
+      // 2b. v3：重开是整单操作——同一把排他锁内先核对 worldId / runId / 提交版本，
+      //     再提交遗产（消耗携带卡）与清档。任一失败都不提交新局运行态，旧存档仍可恢复。
       return (async () => {
-        let consumed: LegacyProfile | null = null
-        if (needConsume) {
-          const nextLegacy = { ...legacyProfile, keptCardIds: [] }
-          const legacyWrite = await persistV3Legacy(worldId, nextLegacy)
-          if (!legacyWrite.ok) {
-            return { status: 'save_error' as const, error: legacyWrite.error }
+        const consumedLegacy: LegacyProfile | null = needConsume
+          ? { ...legacyProfile, keptCardIds: [] }
+          : null
+        const op = await restartV3Run(worldId, {
+          baseRevision: v3RevisionRef.current,
+          baseRunId: v3RunIdRef.current,
+          legacy: consumedLegacy,
+        })
+        if (op.status === 'stale') {
+          return {
+            status: 'save_error' as const,
+            error: '另一个标签页已提交更新的存档，已拒绝重开；请刷新页面后重试',
           }
-          consumed = nextLegacy
         }
-        const cleared = await clearV3Save(worldId, v3RevisionRef.current)
-        if (cleared.status !== 'success') {
+        if (op.status === 'blocked') {
           return {
             status: 'save_error' as const,
             error:
-              cleared.status === 'stale'
-                ? '另一个标签页已提交更新的存档，已拒绝重开；请刷新页面后重试'
-                : `清除旧存局失败：${cleared.error}`,
+              op.step === 'legacy_write'
+                ? `写入遗产失败：${op.error}`
+                : `清除旧存局失败：${op.error}`,
           }
         }
-        v3RevisionRef.current = cleared.revision
+        v3RevisionRef.current = op.revision
         v3RunIdRef.current = null
-        return commitNewRun(nextSetup, nextState, opening, consumed)
+        return commitNewRun(nextSetup, nextState, opening, consumedLegacy)
       })()
     },
     [
@@ -2112,25 +2119,29 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         return finishSettledRun('settled')
       }
 
-      // v3：先写 v3 独占遗产副本，再清除 v3 存局
-      // 清除失败不回滚结算（已完成且已持久化），继续依靠 settledRunIds 防止重复结算
+      // v3：结算是整单操作——同一把排他锁内先核对 worldId / runId / 提交版本，
+      // 再提交遗产（发放回响、记录已结算）与清档。
+      // 遗产提交是幂等的：重试不会重复发放；清档失败时旧存局仍可恢复，可再次结算。
       return (async () => {
-        const v3LegacyWrite = await persistV3Legacy(worldId, result.profile)
-        if (!v3LegacyWrite.ok) {
+        const op = await settleV3Run(worldId, {
+          baseRevision: v3RevisionRef.current,
+          baseRunId: runId,
+          legacy: result.profile,
+        })
+        if (op.status === 'stale') {
           settleLockRef.current = false
-          return { status: 'save_error' as const, error: v3LegacyWrite.error }
+          return {
+            status: 'save_error' as const,
+            error: '另一个标签页已提交更新的存档，已拒绝结算；请刷新页面后重试',
+          }
         }
+        if (op.status === 'blocked') {
+          settleLockRef.current = false
+          return { status: 'save_error' as const, error: op.error }
+        }
+        v3RevisionRef.current = op.revision
+        v3RunIdRef.current = null
         commitSettlement(result.profile)
-        const cleared = await clearV3Save(worldId, v3RevisionRef.current)
-        if (cleared.status === 'success') {
-          v3RevisionRef.current = cleared.revision
-          v3RunIdRef.current = null
-        } else {
-          console.warn(
-            '[settle] v3 存局清除失败，已通过 settledRunIds 防止重复结算:',
-            cleared.error,
-          )
-        }
         return finishSettledRun('settled')
       })()
     },

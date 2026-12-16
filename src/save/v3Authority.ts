@@ -1621,6 +1621,9 @@ function commitV3Locked(
   // 11. 清理 v3 临时档与上次回退留下的残留登记（失败只警告）
   const cleanupErr = removeKey(keys.temp)
   if (cleanupErr) warnings.push(`v3 临时档清理失败，可在下次启动时清理：${cleanupErr}`)
+  // 遗产副本已按本次迁移来源重新写入：旧的「上一份已提交遗产」不再适用
+  const legacyPrevErr = removeKey(keys.legacyPrev)
+  if (legacyPrevErr) warnings.push(`上一份已提交遗产备份清理失败：${legacyPrevErr}`)
   // 本次升级已产生新的权威，旧的“回退残留登记”不再适用，避免误删新数据
   const markerErr = removeKey(keys.rollback)
   if (markerErr) warnings.push(`旧回退残留登记清理失败：${markerErr}`)

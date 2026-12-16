@@ -151,6 +151,13 @@ export interface WorldSaveKeysV3 {
   legacy: string
   /** v3 独占遗产副本临时 key */
   legacyTemp: string
+  /**
+   * v3 上一版已提交遗产 key（遗产提交的可恢复基线）。
+   * 每次提交遗产副本前把它写成「提交前已提交遗产的原始字节」，
+   * 遗产副本与权威记录（校验信息）之间发生写入失败或页面中断时，
+   * 重启后可据此恢复到最近一次成功提交的遗产。
+   */
+  legacyPrev: string
   /** v2 原始字节冻结备份 key（内容是原始字符串，不是重新序列化的对象） */
   freeze: string
   /** 冻结备份临时 key（两步写入保护） */
@@ -186,6 +193,7 @@ export function worldSaveKeysV3(worldId: string): WorldSaveKeysV3 {
     rollback: `${base}-save-v3-rollback`,
     legacy: `${base}-legacy-v3`,
     legacyTemp: `${base}-legacy-v3.tmp`,
+    legacyPrev: `${base}-legacy-v3.prev`,
     freeze: `${base}-save-v2-freeze`,
     freezeTemp: `${base}-save-v2-freeze.tmp`,
     freezeMeta: `${base}-save-v2-freeze.meta`,
