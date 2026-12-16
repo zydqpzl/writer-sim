@@ -23,12 +23,19 @@
  *   并登记到 v3 世界索引（`freelancer-survival-worlds-v3`）。升级后：
  *   存档只认 v3 主档，遗产只认 v3 副本，世界发现只认 v3 索引；
  *   旧版标签页继续改自己的 v2 key 或清除世界，都不会让世界从新版入口消失。
- * - 可验证并发提交：提交与回退都先写 claim（互斥令牌），在权威写入/撤销前
- *   重读 claim 与权威原始字节（CAS）。落败方只清理自己的临时档与声明，
- *   永不删除成功方的权威记录、主档、冻结备份。
+ * - 跨标签页串行化：升级 / 回退 / 清理重试共用同一把操作租约锁
+ *   （`-save-v3-lock`，owner nonce + expiresAt）。锁在「读取权威与备份基线」
+ *   之前获取，直到「提交 + 清理」结束才释放；锁被他人持有时直接拒绝切换，
+ *   不做任何写入。锁过期后可被接管，避免崩溃留下的锁永久阻塞。
+ *   共享世界索引的读改写另有全局锁（`freelancer-survival-worlds-v3-lock`），
+ *   防止两个不同世界并发升级时互相覆盖登记。
+ * - 回退残留登记：撤销权威成功但 v3 清理失败时，把本次回退的残留校验和写入
+ *   `-save-v3-rollback`。清理重试只删除与该登记字节一致的残留，
+ *   不重写当前 v2 主档，也不会删除后来重新升级产生的数据；
+ *   无登记时一律拒绝清理，避免误删。
  * - 显式回退：`restoreV2Backup` 用冻结原始字节（有重试基线时优先用它）恢复 v2 主档，
  *   撤销权威（提交点）成功后才清理 v3 主档/临时档；权威撤销失败返回 blocked，
- *   v3 数据保持可读。撤销成功但清理失败时，可用同一入口做幂等「清理重试」。
+ *   v3 数据保持可读。撤销成功但清理失败时，再用同一入口做「清理重试」。
  *
  * 本模块不修改任何 v2 行为，不创建/删除世界。
  */
@@ -42,6 +49,7 @@ import {
   assertValidWorldId,
   WORLD_INDEX_V3_KEY,
   WORLD_INDEX_V3_TEMP_KEY,
+  WORLD_INDEX_V3_LOCK_KEY,
 } from './saveKeys'
 import type { WorldSaveKeysV3 } from './saveKeys'
 import { deserializeSave } from './saveSerializer'
@@ -61,8 +69,14 @@ export const V3_AUTHORITY_SCHEMA_VERSION = 1 as const
 /** 冻结备份来源信息的信封版本 */
 export const V2_FREEZE_META_SCHEMA_VERSION = 1 as const
 
-/** 提交声明（claim）信封版本 */
-export const V3_CLAIM_SCHEMA_VERSION = 1 as const
+/** 操作租约锁信封版本 */
+export const V3_LOCK_SCHEMA_VERSION = 1 as const
+
+/** 租约时长：超过后视为持有方已中断，允许其他标签页接管 */
+export const V3_LOCK_LEASE_MS = 30_000 as const
+
+/** 回退残留登记信封版本 */
+export const V3_ROLLBACK_SCHEMA_VERSION = 1 as const
 
 /** v3 世界索引信封版本 */
 export const WORLD_INDEX_V3_SCHEMA_VERSION = 1 as const
@@ -337,68 +351,181 @@ export function readV2FreezeRetry(worldId: string): V2FreezeReadResult {
 }
 
 /* ============================================================
- * 提交声明（claim）：可验证的并发提交机制
+ * 操作租约锁：跨标签页串行化升级 / 回退 / 清理
  * ============================================================ */
 
-interface V3ClaimRecord {
-  schemaVersion: typeof V3_CLAIM_SCHEMA_VERSION
+interface V3LockRecord {
+  schemaVersion: typeof V3_LOCK_SCHEMA_VERSION
+  /** 锁的用途标识（commit / restore / index），仅用于排障 */
+  scope: string
+  /** 世界 ID；全局共享锁使用 '*' */
   worldId: string
-  nonce: string
-  at: number
+  owner: string
+  acquiredAt: number
+  expiresAt: number
 }
+
+export type LockAcquireResult =
+  | {
+      ok: true
+      owner: string
+      /** true = 接管了过期或损坏的旧锁 */
+      takeover: boolean
+      warnings: string[]
+    }
+  | {
+      ok: false
+      reason: 'lock_held' | 'lock_read_error' | 'lock_write_error' | 'lock_lost'
+      error: string
+    }
 
 function makeNonce(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-function readClaimNonce(
-  keys: WorldSaveKeysV3,
-): { ok: true; nonce: string | null } | { ok: false; error: string } {
-  const raw = readRaw(keys.claim)
-  if (!raw.ok) return { ok: false, error: raw.error }
-  if (raw.value === null) return { ok: true, nonce: null }
+function parseLock(raw: string): V3LockRecord | null {
   try {
-    const parsed: unknown = JSON.parse(raw.value)
-    if (!isPlainObject(parsed) || typeof parsed.nonce !== 'string') {
-      return { ok: true, nonce: null }
+    const parsed: unknown = JSON.parse(raw)
+    if (
+      !isPlainObject(parsed) ||
+      typeof parsed.owner !== 'string' ||
+      !isFiniteNumber(parsed.expiresAt)
+    ) {
+      return null
     }
-    return { ok: true, nonce: parsed.nonce }
+    return parsed as unknown as V3LockRecord
   } catch {
-    return { ok: true, nonce: null }
+    return null
   }
 }
 
-function acquireClaim(
-  keys: WorldSaveKeysV3,
+/**
+ * 获取租约锁。
+ *
+ * 浏览器同一时刻只有一个标签页在跑同步代码，`getItem → setItem → getItem`
+ * 之间不会被本标签页的其它逻辑插入，因此「读旧锁 → 写新锁 → 读回验证 owner」
+ * 足以构成可验证的互斥：持有有效租约的标签页会让其他标签页直接失败。
+ */
+function acquireLease(
+  lockKey: string,
+  scope: string,
   worldId: string,
   now: number,
-): { ok: true; nonce: string } | { ok: false; error: string } {
-  const nonce = makeNonce()
-  const record: V3ClaimRecord = {
-    schemaVersion: V3_CLAIM_SCHEMA_VERSION,
+): LockAcquireResult {
+  const warnings: string[] = []
+  const current = readRaw(lockKey)
+  if (!current.ok) {
+    return { ok: false, reason: 'lock_read_error', error: current.error }
+  }
+
+  let takeover = false
+  if (current.value !== null) {
+    const held = parseLock(current.value)
+    if (held !== null && held.expiresAt > now) {
+      return {
+        ok: false,
+        reason: 'lock_held',
+        error: `该世界正被另一个标签页操作（持有至 ${new Date(held.expiresAt).toISOString()}），本次操作放弃`,
+      }
+    }
+    takeover = true
+    if (held === null) {
+      warnings.push('发现无法解析的旧操作锁，已按过期处理并接管')
+    } else {
+      warnings.push('接管了已过期的操作锁')
+    }
+  }
+
+  const owner = makeNonce()
+  const record: V3LockRecord = {
+    schemaVersion: V3_LOCK_SCHEMA_VERSION,
+    scope,
     worldId,
-    nonce,
-    at: now,
+    owner,
+    acquiredAt: now,
+    expiresAt: now + V3_LOCK_LEASE_MS,
   }
-  const writeErr = writeRaw(keys.claim, JSON.stringify(record))
-  if (writeErr) return { ok: false, error: writeErr }
-  const read = readClaimNonce(keys)
-  if (!read.ok) return { ok: false, error: read.error }
-  if (read.nonce !== nonce) {
-    return { ok: false, error: '提交声明被并发写入接管，本次提交/回退放弃' }
+  const writeErr = writeRaw(lockKey, JSON.stringify(record))
+  if (writeErr) {
+    return { ok: false, reason: 'lock_write_error', error: writeErr }
   }
-  return { ok: true, nonce }
+  const readBack = readRaw(lockKey)
+  if (!readBack.ok) {
+    return { ok: false, reason: 'lock_read_error', error: readBack.error }
+  }
+  const confirmed = readBack.value === null ? null : parseLock(readBack.value)
+  if (confirmed === null || confirmed.owner !== owner) {
+    return {
+      ok: false,
+      reason: 'lock_lost',
+      error: '操作锁在获取后被其他标签页接管，本次操作放弃',
+    }
+  }
+  return { ok: true, owner, takeover, warnings }
 }
 
-function isClaimOwned(keys: WorldSaveKeysV3, nonce: string): boolean {
-  const read = readClaimNonce(keys)
-  return read.ok && read.nonce === nonce
+/** 释放自己的租约；锁已被接管时保持原样并报告 */
+function releaseLease(lockKey: string, owner: string): string | null {
+  const current = readRaw(lockKey)
+  if (!current.ok) return current.error
+  if (current.value === null) return null
+  const held = parseLock(current.value)
+  if (held === null || held.owner !== owner) {
+    return '操作锁已被其他标签页接管，未删除对方的锁'
+  }
+  return removeKey(lockKey)
 }
 
-/** 只删除属于自己的声明；声明已被接管时保持原样 */
-function releaseClaim(keys: WorldSaveKeysV3, nonce: string): string | null {
-  if (!isClaimOwned(keys, nonce)) return null
-  return removeKey(keys.claim)
+function isLeaseOwned(lockKey: string, owner: string): boolean {
+  const current = readRaw(lockKey)
+  if (!current.ok || current.value === null) return false
+  const held = parseLock(current.value)
+  return held !== null && held.owner === owner
+}
+
+/* ============================================================
+ * 回退残留登记：清理重试只处理该次回退留下的残留
+ * ============================================================ */
+
+interface V3RollbackResidue {
+  schemaVersion: typeof V3_ROLLBACK_SCHEMA_VERSION
+  worldId: string
+  /** 回退撤销权威时 v3 主档 / 临时档的字节校验和（不存在为 null） */
+  v3PrimaryChecksum: string | null
+  v3TempChecksum: string | null
+  /** 回退写回 v2 主档的字节校验和（仅审计，清理重试不会重写 v2） */
+  restoredV2Checksum: string | null
+  rolledBackAt: number
+}
+
+type RollbackResidueReadResult =
+  | { status: 'valid'; record: V3RollbackResidue; raw: string }
+  | { status: 'empty' }
+  | { status: 'corrupted'; error: string }
+
+function readRollbackResidue(worldId: string): RollbackResidueReadResult {
+  const keys = worldSaveKeysV3(worldId)
+  const raw = readRaw(keys.rollback)
+  if (!raw.ok) return { status: 'corrupted', error: raw.error }
+  if (raw.value === null) return { status: 'empty' }
+  const parsed = parseEnvelope(raw.value, '回退残留登记')
+  if (!parsed.ok) return { status: 'corrupted', error: parsed.error }
+  const value = parsed.value
+  if (value.schemaVersion !== V3_ROLLBACK_SCHEMA_VERSION) {
+    return { status: 'corrupted', error: `回退残留登记版本 ${String(value.schemaVersion)} 不支持` }
+  }
+  if (value.worldId !== worldId) {
+    return { status: 'corrupted', error: '回退残留登记的世界与请求世界不符' }
+  }
+  for (const field of ['v3PrimaryChecksum', 'v3TempChecksum', 'restoredV2Checksum'] as const) {
+    if (value[field] !== null && typeof value[field] !== 'string') {
+      return { status: 'corrupted', error: `回退残留登记 ${field} 非法` }
+    }
+  }
+  if (!isFiniteNumber(value.rolledBackAt)) {
+    return { status: 'corrupted', error: '回退残留登记 rolledBackAt 非法' }
+  }
+  return { status: 'valid', record: value as unknown as V3RollbackResidue, raw: raw.value }
 }
 
 /* ============================================================
@@ -470,12 +597,26 @@ export function readWorldIndexV3(): WorldIndexV3ReadResult {
 /**
  * 把世界登记到 v3 索引（幂等）。
  *
- * - 已登记：不覆盖 upgradedAt，不产生写入；
- * - 未登记：名称/创建时间优先取旧版索引中的同世界条目（若有），否则用 worldId 与当前时间；
- * - 返回 null 表示成功，返回字符串表示失败原因。
+ * 索引是跨世界共享的登记：整个「读索引 → 改 → 写回」必须持有全局索引锁，
+ * 否则两个不同世界并发升级时，后写者会用旧快照覆盖先写者的登记。
+ * 锁不可用时返回错误，调用方应在写入权威记录之前中止。
  */
 export function registerWorldInIndexV3(worldId: string, now: number): string | null {
   assertValidWorldId(worldId)
+  const lock = acquireLease(WORLD_INDEX_V3_LOCK_KEY, 'index', '*', now)
+  if (!lock.ok) {
+    return `v3 世界索引无法写入（${lock.reason}）：${lock.error}`
+  }
+  const error = registerWorldInIndexV3Locked(worldId, now)
+  const releaseErr = releaseLease(WORLD_INDEX_V3_LOCK_KEY, lock.owner)
+  if (error !== null) return error
+  if (releaseErr !== null) {
+    return `v3 世界索引锁释放失败：${releaseErr}`
+  }
+  return null
+}
+
+function registerWorldInIndexV3Locked(worldId: string, now: number): string | null {
   const existing = readWorldIndexV3()
   if (existing.status === 'corrupted') {
     return `v3 世界索引损坏，拒绝写入: ${existing.error}`
@@ -821,7 +962,7 @@ export type V3CommitStep =
   | 'validation'
   | 'freeze'
   | 'temp_write'
-  | 'claim'
+  | 'lock'
   | 'primary_write'
   | 'legacy_copy'
   | 'index_register'
@@ -1050,32 +1191,55 @@ function copyLegacyToV3(
  *     若首次冻结与当前来源不一致（上次失败后 v2 又推进），
  *     把当前来源写入 retryFreeze 作为迁移基线，而不是返回无解的 freeze_conflict；
  *  5. temp_write：v3 临时档写入 + 回读 + 校验；
- *  6. claim：写入本次提交声明（并发互斥令牌）；
- *  7. primary_write：v3 主档写入 + 回读；失败时权威仍属 v2；
- *  8. legacy_copy：旧版遗产原始字节复制到 v3 独占副本（升级后唯一权威遗产来源）；
- *  9. index_register：登记到 v3 世界索引（幂等）；
- * 10. authority_write：重读 claim 与权威记录后写入权威记录
- *     = **v3 成为权威版本的唯一标志**；落败方返回 blocked/concurrent_conflict，
- *     不删除成功方的任何数据；
- * 11. cleanup：删除 v3 临时档与自己的声明（失败只产生警告，不回滚权威）。
+ *  6. primary_write：v3 主档写入 + 回读；失败时权威仍属 v2；
+ *  7. legacy_copy：旧版遗产原始字节复制到 v3 独占副本（升级后唯一权威遗产来源）；
+ *  8. index_register：在全局索引锁内登记到 v3 世界索引（幂等）；
+ *  9. authority_write：复查权威记录后写入权威记录
+ *     = **v3 成为权威版本的唯一标志**；
+ * 10. cleanup：删除 v3 临时档与旧回退残留登记（失败只产生警告，不回滚权威）。
+ *
+ * 并发语义（本批修正）：
+ * - 整个过程在**操作租约锁**内执行：锁在读取权威记录与备份基线之前获取，
+ *   直到提交与清理全部结束才释放。其他标签页在锁有效期内直接得到
+ *   blocked/lock_held，不产生任何写入；
+ * - 不再依赖「写入前再复查 claim」：互斥由锁保证，锁记录本身带 owner 与过期时间，
+ *   过期锁可被接管，避免崩溃留下的锁永久阻塞。
  */
 export function commitV3(
   worldId: string,
   options: V3CommitOptions = {},
 ): V3CommitResult {
   assertValidWorldId(worldId)
+  const keys = worldSaveKeysV3(worldId)
+  const now = options.now ?? Date.now()
+  const lock = acquireLease(keys.lock, 'commit', worldId, now)
+  if (!lock.ok) {
+    return {
+      status: 'blocked',
+      step: 'lock',
+      reason: lock.reason,
+      error: lock.error,
+      warnings: [],
+    }
+  }
+  const result = commitV3Locked(worldId, options, now)
+  result.warnings.unshift(...lock.warnings)
+  const releaseErr = releaseLease(keys.lock, lock.owner)
+  if (releaseErr !== null) {
+    result.warnings.push(`操作锁释放失败，租约到期后可被接管：${releaseErr}`)
+  }
+  return result
+}
+
+function commitV3Locked(
+  worldId: string,
+  options: V3CommitOptions,
+  now: number,
+): V3CommitResult {
   const keys: WorldSaveKeysV3 = worldSaveKeysV3(worldId)
   const warnings: string[] = []
-  const now = options.now ?? Date.now()
   const origin = options.origin ?? 'world-v2'
 
-  let claimNonce: string | null = null
-  const releaseOwnClaim = (): void => {
-    if (claimNonce === null) return
-    const err = releaseClaim(keys, claimNonce)
-    if (err) warnings.push(`提交声明清理失败：${err}`)
-    claimNonce = null
-  }
   const failWith = (
     status: 'blocked' | 'error',
     step: V3CommitStep,
@@ -1087,7 +1251,6 @@ export function commitV3(
       const tempErr = removeKey(keys.temp)
       if (tempErr) warnings.push(`v3 临时档清理失败：${tempErr}`)
     }
-    releaseOwnClaim()
     return { status, step, reason, error, warnings }
   }
 
@@ -1260,14 +1423,7 @@ export function commitV3(
     return failWith('blocked', 'authority_check', `authority_${concurrent.status}`, concurrent.error, true)
   }
 
-  // 6. 提交声明：并发互斥令牌
-  const claim = acquireClaim(keys, worldId, now)
-  if (!claim.ok) {
-    return failWith('blocked', 'claim', 'claim_acquire_failed', claim.error, true)
-  }
-  claimNonce = claim.nonce
-
-  // 7. v3 主档：写入 + 回读
+  // 6. v3 主档：写入 + 回读（互斥已由操作租约锁保证）
   const primaryErr = writeRaw(keys.primary, v3Raw)
   if (primaryErr) {
     // 保留已验证临时档，权威仍属 v2
@@ -1296,26 +1452,15 @@ export function commitV3(
   }
 
   // 10. 权威记录：唯一提交点。
-  //     写前最后复查权威记录，并重读 claim（可验证并发提交）。
+  //     锁已保证没有其他标签页在并发提交，写前仍复查权威记录以保持幂等。
   const beforeAuthority = readV3Authority(worldId)
   if (beforeAuthority.status === 'valid') {
     const tempErr3 = removeKey(keys.temp)
     if (tempErr3) warnings.push(`v3 临时档清理失败：${tempErr3}`)
-    releaseOwnClaim()
     return { status: 'already_v3', step: 'authority_check', authority: beforeAuthority.record, warnings }
   }
   if (beforeAuthority.status !== 'empty') {
     return failWith('blocked', 'authority_check', `authority_${beforeAuthority.status}`, beforeAuthority.error, true)
-  }
-  if (!isClaimOwned(keys, claimNonce)) {
-    // 失败方不得删除成功方的数据：不清理临时档，也不删除已被接管的声明
-    return {
-      status: 'blocked',
-      step: 'claim',
-      reason: 'concurrent_conflict',
-      error: '提交声明已被其他标签页接管，本次提交放弃（未写入权威记录）',
-      warnings,
-    }
   }
 
   const authority: V3AuthorityRecord = {
@@ -1357,10 +1502,12 @@ export function commitV3(
     )
   }
 
-  // 11. 清理 v3 临时档与自己的声明（失败只警告）
+  // 11. 清理 v3 临时档与上次回退留下的残留登记（失败只警告）
   const cleanupErr = removeKey(keys.temp)
   if (cleanupErr) warnings.push(`v3 临时档清理失败，可在下次启动时清理：${cleanupErr}`)
-  releaseOwnClaim()
+  // 本次升级已产生新的权威，旧的“回退残留登记”不再适用，避免误删新数据
+  const markerErr = removeKey(keys.rollback)
+  if (markerErr) warnings.push(`旧回退残留登记清理失败：${markerErr}`)
 
   return {
     status: 'success',
@@ -1381,8 +1528,8 @@ export type V2RestoreResult =
       /** 相对回退基线丢失的 v3 天数（无法读取 v3 时为 null） */
       lostDays: number | null
       warnings: string[]
-      /** 实际使用的回退基线 */
-      baseline: 'freeze' | 'retryFreeze'
+      /** 实际使用的回退基线；residue = 清理重试（不涉及基线重写） */
+      baseline: 'freeze' | 'retryFreeze' | 'residue'
       /** true = 权威已撤销后补做的清理重试 */
       retried: boolean
     }
@@ -1448,13 +1595,22 @@ function writeBackV2Primary(
 }
 
 /**
- * 权威已撤销、但 v3 主档/临时档仍有残留时的「清理重试」。
+ * 权威已撤销、且存在该次回退留下的残留登记时的「清理重试」。
  *
- * 语义：幂等写回基线字节 → 清理残留 v3 主档/临时档 → 返回 restored（retried=true）。
- * 该路径只在权威为空时可用，因此不会影响任何仍在生效的 v3 权威数据。
+ * 约束（本批修正）：
+ * - 只处理 `-save-v3-rollback` 登记的残留，且只删除与登记校验和一致的 v3 键；
+ * - **不重写当前 v2 主档**（回退后旧版可能又把 v2 推进了）；
+ * - 权威已重新生效、或残留字节已被后续写入替换（例如后来成功升级）时，
+ *   拒绝删除并返回 blocked/residue_superseded，保护新数据；
+ * - 没有登记时一律拒绝清理，避免误删未知 v3 数据。
  */
-function retryCleanupRestore(worldId: string): V2RestoreResult {
+function retryCleanupResidue(worldId: string): V2RestoreResult {
   const keys = worldSaveKeysV3(worldId)
+  const marker = readRollbackResidue(worldId)
+  if (marker.status === 'corrupted') {
+    return { status: 'blocked', reason: 'rollback_marker_corrupted', error: marker.error }
+  }
+
   const primaryRaw = readRaw(keys.primary)
   if (!primaryRaw.ok) {
     return { status: 'blocked', reason: 'v3_read_error', error: primaryRaw.error }
@@ -1463,36 +1619,84 @@ function retryCleanupRestore(worldId: string): V2RestoreResult {
   if (!tempRaw.ok) {
     return { status: 'blocked', reason: 'v3_read_error', error: tempRaw.error }
   }
-  const hasResidual = primaryRaw.value !== null || tempRaw.value !== null
-  if (!hasResidual) {
+
+  if (marker.status === 'empty') {
+    if (primaryRaw.value === null && tempRaw.value === null) {
+      return {
+        status: 'blocked',
+        reason: 'no_authority',
+        error: '该世界尚无 v3 权威记录，无需回退',
+      }
+    }
     return {
       status: 'blocked',
-      reason: 'no_authority',
-      error: '该世界尚无 v3 权威记录，无需回退',
+      reason: 'no_rollback_residue',
+      error: '没有该次回退的残留登记，拒绝清理未知 v3 数据',
     }
   }
 
-  const baseline = pickRestoreBaseline(worldId)
-  if (!baseline.ok) {
-    return { status: 'blocked', reason: baseline.reason, error: baseline.error }
+  const record = marker.record
+  const authority = readV3Authority(worldId)
+  if (authority.status === 'valid') {
+    return {
+      status: 'blocked',
+      reason: 'residue_superseded',
+      error: '该世界已重新升级为 v3 权威，清理重试拒绝删除新数据',
+    }
   }
-  const writeBack = writeBackV2Primary(worldId, baseline.raw)
-  if (!writeBack.ok) {
-    return { status: 'blocked', reason: writeBack.reason, error: writeBack.error }
+  if (authority.status !== 'empty') {
+    return {
+      status: 'blocked',
+      reason: `authority_${authority.status}`,
+      error: authority.error,
+    }
+  }
+
+  const primarySuperseded =
+    primaryRaw.value !== null &&
+    (record.v3PrimaryChecksum === null ||
+      rawChecksum(primaryRaw.value) !== record.v3PrimaryChecksum)
+  if (primarySuperseded) {
+    return {
+      status: 'blocked',
+      reason: 'residue_superseded',
+      error: 'v3 主档已被后续写入替换，清理重试拒绝删除',
+    }
+  }
+  const tempSuperseded =
+    tempRaw.value !== null &&
+    (record.v3TempChecksum === null ||
+      rawChecksum(tempRaw.value) !== record.v3TempChecksum)
+  if (tempSuperseded) {
+    return {
+      status: 'blocked',
+      reason: 'residue_superseded',
+      error: 'v3 临时档已被后续写入替换，清理重试拒绝删除',
+    }
   }
 
   const warnings: string[] = []
-  const primaryRemove = removeKey(keys.primary)
-  if (primaryRemove) warnings.push(`v3 主档清理失败，可再次重试：${primaryRemove}`)
-  const tempRemove = removeKey(keys.temp)
-  if (tempRemove) warnings.push(`v3 临时档清理失败，可再次重试：${tempRemove}`)
+  if (primaryRaw.value !== null) {
+    const removeErr = removeKey(keys.primary)
+    if (removeErr) warnings.push(`v3 主档清理失败，可再次重试：${removeErr}`)
+  }
+  if (tempRaw.value !== null) {
+    const removeErr = removeKey(keys.temp)
+    if (removeErr) warnings.push(`v3 临时档清理失败，可再次重试：${removeErr}`)
+  }
+  // 残留全部清理成功后才删除登记；仍有残留时保留登记以便再次重试
+  if (warnings.length === 0) {
+    const markerErr = removeKey(keys.rollback)
+    if (markerErr) warnings.push(`回退残留登记清理失败：${markerErr}`)
+  }
 
+  const currentV2 = readRaw(worldSaveKeys(worldId).primary)
   return {
     status: 'restored',
-    raw: baseline.raw,
+    raw: currentV2.ok && currentV2.value !== null ? currentV2.value : '',
     lostDays: null,
     warnings,
-    baseline: baseline.kind,
+    baseline: 'residue',
     retried: true,
   }
 }
@@ -1500,26 +1704,51 @@ function retryCleanupRestore(worldId: string): V2RestoreResult {
 /**
  * 用冻结的原始字节显式恢复 v2 存档。
  *
+ * 并发语义（本批修正）：整个回退（含清理重试）在**同一把操作租约锁**内执行，
+ * 锁在读取权威记录与备份基线之前获取，直到清理结束才释放；
+ * 锁被他人持有时直接返回 blocked/lock_held，不写任何 key。
+ *
  * 顺序（提交点是「撤销权威」）：
  *  1. 校验权威记录与回退基线（有重试基线时优先用重试基线）；
- *  2. 写 claim（互斥令牌）；
- *  3. 写回 v2 主档 + 回读校验；
- *  4. CAS：权威原始字节必须与开始时一致、claim 仍属于自己；
- *  5. 删除权威记录 = **回退的提交点**；失败 → blocked/authority_remove_failed，
+ *  2. 写回 v2 主档 + 回读校验；
+ *  3. CAS：权威原始字节必须与开始时一致、租约仍属于自己；
+ *  4. 删除权威记录 = **回退的提交点**；失败 → blocked/authority_remove_failed，
  *     **绝不删除 v3 主档/临时档，绝不返回 restored**；
- *  6. 清理 v3 主档/临时档（best-effort，失败只警告）。
+ *  5. 写入回退残留登记（只登记本次回退的 v3 字节校验和）；
+ *  6. 清理 v3 主档/临时档（best-effort）。全部清理成功后删除登记；
+ *     失败则保留登记，后续「清理重试」只处理这份登记内的残留。
  *
- * 权威已为空但仍有 v3 残留时，走幂等「清理重试」，返回 retried=true。
- * 冻结备份保留，便于再次回退或审计。
  * 会丢失的 v3 进度：所选基线之后产生的全部 v3 变更（日期推进、平台生态、日志等）。
  */
 export function restoreV2Backup(worldId: string): V2RestoreResult {
   assertValidWorldId(worldId)
   const keys = worldSaveKeysV3(worldId)
+  const now = Date.now()
+  const lock = acquireLease(keys.lock, 'restore', worldId, now)
+  if (!lock.ok) {
+    return { status: 'blocked', reason: lock.reason, error: lock.error }
+  }
+  const result = restoreV2BackupLocked(worldId, now, lock.owner)
+  if (result.status === 'restored') {
+    result.warnings.unshift(...lock.warnings)
+  }
+  const releaseErr = releaseLease(keys.lock, lock.owner)
+  if (releaseErr !== null && result.status === 'restored') {
+    result.warnings.push(`操作锁释放失败，租约到期后可被接管：${releaseErr}`)
+  }
+  return result
+}
+
+function restoreV2BackupLocked(
+  worldId: string,
+  now: number,
+  lockOwner: string,
+): V2RestoreResult {
+  const keys = worldSaveKeysV3(worldId)
 
   const authority = readV3Authority(worldId)
   if (authority.status === 'empty') {
-    return retryCleanupRestore(worldId)
+    return retryCleanupResidue(worldId)
   }
   if (authority.status !== 'valid') {
     return {
@@ -1548,39 +1777,28 @@ export function restoreV2Backup(worldId: string): V2RestoreResult {
 
   const lostDays = computeLostDays(worldId, baseline.raw)
 
-  const claim = acquireClaim(keys, worldId, Date.now())
-  if (!claim.ok) {
-    return { status: 'blocked', reason: 'claim_acquire_failed', error: claim.error }
-  }
-  const releaseOwn = (): void => {
-    releaseClaim(keys, claim.nonce)
-  }
-
   const writeBack = writeBackV2Primary(worldId, baseline.raw)
   if (!writeBack.ok) {
-    releaseOwn()
     return { status: 'blocked', reason: writeBack.reason, error: writeBack.error }
   }
 
-  // CAS：权威原始字节必须与开始时完全一致，且 claim 仍属于自己
+  // CAS：权威原始字节必须与开始时完全一致，且租约仍属于自己
   const cas = readV3Authority(worldId)
   if (
     cas.status !== 'valid' ||
     cas.raw !== authority.raw ||
-    !isClaimOwned(keys, claim.nonce)
+    !isLeaseOwned(keys.lock, lockOwner)
   ) {
-    releaseOwn()
     return {
       status: 'blocked',
       reason: 'concurrent_conflict',
-      error: '权威记录或提交声明已变化，本次回退放弃（未撤销权威、未删除 v3 数据）',
+      error: '权威记录或操作锁已变化，本次回退放弃（未撤销权威、未删除 v3 数据）',
     }
   }
 
   const authorityRemove = removeKey(keys.authority)
   if (authorityRemove) {
     // 提交点失败：v3 主档 / 临时档必须保持可读，且不得返回 restored
-    releaseOwn()
     return {
       status: 'blocked',
       reason: 'authority_remove_failed',
@@ -1588,12 +1806,45 @@ export function restoreV2Backup(worldId: string): V2RestoreResult {
     }
   }
 
+  // 登记本次回退的残留（只包含此刻 v3 主档 / 临时档的字节校验和）
+  const primaryAtRollback = readRaw(keys.primary)
+  const tempAtRollback = readRaw(keys.temp)
   const warnings: string[] = []
+  const hasResidual =
+    (primaryAtRollback.ok && primaryAtRollback.value !== null) ||
+    (tempAtRollback.ok && tempAtRollback.value !== null)
+  let markerWritten = false
+  if (hasResidual) {
+    const residue: V3RollbackResidue = {
+      schemaVersion: V3_ROLLBACK_SCHEMA_VERSION,
+      worldId,
+      v3PrimaryChecksum:
+        primaryAtRollback.ok && primaryAtRollback.value !== null
+          ? rawChecksum(primaryAtRollback.value)
+          : null,
+      v3TempChecksum:
+        tempAtRollback.ok && tempAtRollback.value !== null
+          ? rawChecksum(tempAtRollback.value)
+          : null,
+      restoredV2Checksum: rawChecksum(baseline.raw),
+      rolledBackAt: now,
+    }
+    const markerErr = writeRaw(keys.rollback, JSON.stringify(residue))
+    if (markerErr) {
+      warnings.push(`回退残留登记写入失败，残留将无法自动清理：${markerErr}`)
+    } else {
+      markerWritten = true
+    }
+  }
+
   const primaryRemove = removeKey(keys.primary)
   if (primaryRemove) warnings.push(`v3 主档删除失败，可再次回退做清理重试：${primaryRemove}`)
   const tempRemove = removeKey(keys.temp)
   if (tempRemove) warnings.push(`v3 临时档删除失败，可再次回退做清理重试：${tempRemove}`)
-  releaseOwn()
+  if (primaryRemove === null && tempRemove === null && markerWritten) {
+    const markerErr = removeKey(keys.rollback)
+    if (markerErr) warnings.push(`回退残留登记清理失败：${markerErr}`)
+  }
 
   return {
     status: 'restored',

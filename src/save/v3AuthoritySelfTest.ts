@@ -16,8 +16,10 @@
  * I. 场景覆盖：旧单档经 W1-C 迁入、已有 v2 世界、新建 v3 世界、A→B→A、未来版本拒绝；
  * J. 回退提交点：权威撤销失败不删 v3、不返回 restored；撤销成功但清理失败后可重试；
  * K. 升级后单一权威来源：旧版结算 / 清除世界后，从正常世界入口仍可发现、进入、读取正确遗产；
- * L. 可验证并发提交：A 最后一次读到空权威后 B 先提交，只有一个生效且失败方不误删成功方数据；
- * M. 冻结后失败、v2 又推进：保留首次冻结字节、迁移较新进度、回退优先使用重试基线。
+ * L. 跨标签页操作租约锁：持锁期间升级 / 回退 / 清理全部被拒绝，过期锁可接管；
+ * M. 冻结后失败、v2 又推进：保留首次冻结字节、迁移较新进度、回退优先使用重试基线；
+ * O. 两个不同世界并发升级：共享索引读改写在全局锁内，两份登记都保留；
+ * P. 清理重试边界：只处理该次回退登记的残留，不重写 v2、不删后来升级的数据。
  */
 
 import {
@@ -31,7 +33,7 @@ import {
   purgeWorld,
   worldSaveKeys,
   worldSaveKeysV3,
-  WORLD_INDEX_V3_KEY,
+  WORLD_INDEX_V3_LOCK_KEY,
 } from './index'
 import {
   commitV3,
@@ -224,7 +226,7 @@ section('A. key 清单与物理隔离')
   )
   assert(
     new Set(v3All).size === v3All.length,
-    'A2 v3 自身十四个 key 两两不同（存档/声明/遗产/冻结/重试基线）',
+    'A2 v3 自身十五个 key 两两不同（存档/锁/残留登记/遗产/冻结/重试基线）',
   )
   const other = worldSaveKeysV3(WORLD_B)
   assert(
@@ -340,8 +342,9 @@ section('C. 冻结不可覆盖 / 重复尝试幂等')
   )
   assert(rawOf(v3Keys.freeze) === freezeBefore, 'C2 已冻结备份字节完全未变')
   assert(
-    mock.writes.length === 0 && mock.removes.length === 0,
-    `C3 重复尝试零写入零删除（写入 ${mock.writes.length}，删除 ${mock.removes.length}）`,
+    mock.writes.every((key) => key === v3Keys.lock) &&
+      mock.removes.every((key) => key === v3Keys.lock),
+    `C3 重复尝试只操作操作锁，不写不删任何存档数据（写入 ${mock.writes.length}，删除 ${mock.removes.length}）`,
   )
   assert(
     rawOf(v2Keys.primary) !== null,
@@ -542,37 +545,48 @@ function expectNoAuthority(worldId: string, name: string): void {
     'D7：刷新重试不会重复升级、不会改写已有权威记录',
   )
 
-  // D8 两个新版标签页同时升级
+  // D8 两个新版标签页同时升级：A 持锁期间 B 直接拒绝（不产生任何写入）
   const w8 = 'world-fault-8'
   freshWorldForFault(w8)
   const k8 = worldSaveKeysV3(w8)
   let tabBResult: ReturnType<typeof commitV3> | null = null
+  let bWrites: string[] = []
+  let bRemoves: string[] = []
   let fired = false
   mock.faults = {
-    onAfterSet: (key) => {
-      if (fired || key !== k8.primary) return
+    onBeforeGet: (key) => {
+      // A 取得操作锁后第一次读取权威记录时，让 B 尝试同时升级
+      if (fired || key !== k8.authority) return
       fired = true
+      mock.resetLog()
       tabBResult = commitV3(w8, { now: 9, migrationId: 'tab-b' })
+      bWrites = [...mock.writes]
+      bRemoves = [...mock.removes]
     },
   }
   const tabA = commitV3(w8, { now: 9, migrationId: 'tab-a' })
   mock.faults = {}
+  const b8 = tabBResult as ReturnType<typeof commitV3> | null
   assert(
-    tabBResult !== null && (tabBResult as ReturnType<typeof commitV3>).status === 'success',
-    'D8 标签页 B 在 A 的提交过程中完成升级',
+    b8 !== null && b8.status === 'blocked' && b8.reason === 'lock_held',
+    'D8 标签页 B 在 A 持锁期间尝试升级 → blocked/lock_held',
   )
   assert(
-    tabA.status === 'already_v3' && tabA.authority.migrationId === 'tab-b',
-    'D8 标签页 A 提交前复查到权威记录，放弃自身提交（不覆盖对方）',
+    bWrites.length === 0 && bRemoves.length === 0,
+    `D8 被锁拒绝的一方零写入零删除（写入 ${bWrites.length}，删除 ${bRemoves.length}）`,
+  )
+  assert(
+    tabA.status === 'success' && tabA.authority.migrationId === 'tab-a',
+    'D8 持锁方 A 完成升级，只有 A 的提交生效',
   )
   const authority8 = readV3Authority(w8)
   assert(
-    authority8.status === 'valid' && authority8.record.migrationId === 'tab-b',
-    'D8 世界上只留下一份权威记录（B 的）',
+    authority8.status === 'valid' && authority8.record.migrationId === 'tab-a',
+    'D8 世界上只留下一份权威记录（A 的）',
   )
   assert(
-    loadAuthoritativeSave(w8).status === 'v3',
-    'D8 并发升级后 v3 仍可正常读取',
+    loadAuthoritativeSave(w8).status === 'v3' && rawOf(k8.lock) === null,
+    'D8 并发结束后 v3 可正常读取，操作锁已释放',
   )
 }
 
@@ -606,9 +620,11 @@ section('E. 内存阶段失败不改动可恢复旧档')
     r.status === 'blocked' && (r.step === 'validation' || r.step === 'migration'),
     'E2 失败发生在内存阶段（migration / validation）',
   )
+  const lockKeyE = worldSaveKeysV3('world-invalid').lock
   assert(
-    mock.writes.length === 0 && mock.removes.length === 0,
-    `E3 内存阶段失败零写入零删除（写入 ${mock.writes.length}，删除 ${mock.removes.length}）`,
+    mock.writes.every((key) => key === lockKeyE) &&
+      mock.removes.every((key) => key === lockKeyE),
+    `E3 内存阶段失败不触碰任何存档 key（只获取/释放操作锁：写入 ${mock.writes.length}，删除 ${mock.removes.length}）`,
   )
   assert(rawOf(v2Keys.primary) === v2Raw, 'E4 v2 原档字节完全不变（可恢复）')
   assert(
@@ -960,21 +976,31 @@ section('J. 回退提交点：撤销失败不删数据 / 清理失败可重试')
   )
   assert(
     readV3Authority('world-cleanup-retry').status === 'empty' &&
-      rawOf(crKeys.primary) !== null,
-    'J7 此时权威已撤销，但 v3 主档仍有残留（可重试）',
-  )
-  const retriedCleanup = restoreV2Backup('world-cleanup-retry')
-  assert(
-    retriedCleanup.status === 'restored' && retriedCleanup.retried === true,
-    'J8 再次调用走幂等清理重试路径（retried=true）',
-  )
-  assert(
-    rawOf(crKeys.primary) === null && rawOf(crKeys.temp) === null,
-    'J9 清理重试后 v3 主档 / 临时档均已删除',
+      rawOf(crKeys.primary) !== null &&
+      rawOf(crKeys.rollback) !== null,
+    'J7 此时权威已撤销，v3 主档残留且已登记本次回退残留',
   )
   assert(
     rawOf(crV2.primary) === crFrozen,
-    'J10 清理重试幂等写回冻结原始字节（v2 主档可正常读取）',
+    'J7b 回退提交时已把冻结字节写回 v2 主档',
+  )
+  // 回退之后旧版标签页又把 v2 推进了：清理重试不得重写它
+  writeWorldSave('world-cleanup-retry', makeV2Save('run-cleanup-retry', 9))
+  const advancedV2 = rawOf(crV2.primary) as string
+  const retriedCleanup = restoreV2Backup('world-cleanup-retry')
+  assert(
+    retriedCleanup.status === 'restored' && retriedCleanup.retried === true,
+    'J8 再次调用走清理重试路径（retried=true）',
+  )
+  assert(
+    rawOf(crKeys.primary) === null &&
+      rawOf(crKeys.temp) === null &&
+      rawOf(crKeys.rollback) === null,
+    'J9 清理重试后 v3 残留与残留登记均已删除',
+  )
+  assert(
+    rawOf(crV2.primary) === advancedV2,
+    'J10 清理重试不重写当前 v2 主档（保留旧版推进后的第 9 天）',
   )
 
   // J11-J12 回退期间的并发变化：CAS 拒绝，且不删除任何 v3 数据
@@ -1132,10 +1158,10 @@ section('K. 升级后单一权威来源：旧版结算 / 清除世界后仍可�
 }
 
 /* ============================================================
- * L. 可验证并发提交
+ * L. 跨标签页操作锁
  * ============================================================ */
 
-section('L. 可验证并发提交：A 最后一次读到空权威后 B 先提交')
+section('L. 跨标签页操作租约锁：持锁期间拒绝升级 / 回退 / 清理')
 
 {
   const worldId = 'world-race'
@@ -1143,63 +1169,110 @@ section('L. 可验证并发提交：A 最后一次读到空权威后 B 先提交
   seedWorld(worldId, makeV2Save('run-race', 3))
   const keys = worldSaveKeysV3(worldId)
   let tabB: ReturnType<typeof commitV3> | null = null
-  let successPrimary: string | null = null
-  let successAuthority: string | null = null
-  let successLegacy: string | null = null
-  let successIndex: string | null = null
+  let bWrites: string[] = []
+  let bRemoves: string[] = []
   let fired = false
   mock.faults = {
-    onBeforeGet: (key, count) => {
-      // A 的第 2 次读取 claim = 权威写入前的 claim 复检
-      if (fired || key !== keys.claim || count !== 1) return
+    onBeforeGet: (key) => {
+      // A 已取得操作锁；在 A 第一次读取权威记录时让 B 尝试升级
+      if (fired || key !== keys.authority) return
       fired = true
+      mock.resetLog()
       tabB = commitV3(worldId, { now: 400, migrationId: 'race-b' })
-      successPrimary = rawOf(keys.primary)
-      successAuthority = rawOf(keys.authority)
-      successLegacy = rawOf(keys.legacy)
-      successIndex = rawOf(WORLD_INDEX_V3_KEY)
+      bWrites = [...mock.writes]
+      bRemoves = [...mock.removes]
     },
   }
   const tabA = commitV3(worldId, { now: 400, migrationId: 'race-a' })
   mock.faults = {}
 
+  const b = tabB as ReturnType<typeof commitV3> | null
   assert(
-    tabB !== null && (tabB as ReturnType<typeof commitV3>).status === 'success',
-    'L1 标签页 B 在 A 最后一次读到空权威之后先完成提交（唯一成功方）',
+    b !== null && b.status === 'blocked' && b.reason === 'lock_held',
+    'L1 A 持锁读取权威期间，B 的升级被拒绝（blocked/lock_held）',
   )
   assert(
-    tabA.status === 'blocked' &&
-      tabA.step === 'claim' &&
-      tabA.reason === 'concurrent_conflict',
-    'L2 A 继续时通过 claim 复检发现冲突并放弃（blocked/concurrent_conflict）',
+    bWrites.length === 0 && bRemoves.length === 0,
+    `L2 被拒绝的一方零写入零删除（写入 ${bWrites.length}，删除 ${bRemoves.length}）`,
+  )
+  assert(
+    tabA.status === 'success' && tabA.authority.migrationId === 'race-a',
+    'L3 持锁方 A 完成升级，唯一生效的提交是 A',
   )
   const authorityL = readV3Authority(worldId)
-  assert(
-    authorityL.status === 'valid' && authorityL.record.migrationId === 'race-b',
-    'L3 最终只有一份权威记录（B 的）',
-  )
   const loadedL = loadAuthoritativeSave(worldId)
   assert(
-    loadedL.status === 'v3' &&
-      authorityL.status === 'valid' &&
+    authorityL.status === 'valid' &&
+      authorityL.record.migrationId === 'race-a' &&
+      loadedL.status === 'v3' &&
       rawChecksum(loadedL.raw) === authorityL.record.saveChecksum,
-    'L4 最终权威记录与可加载数据一致',
+    'L4 最终权威记录与可加载数据一致，且只有一份',
   )
   assert(
-    rawOf(keys.primary) === successPrimary &&
-      rawOf(keys.authority) === successAuthority &&
-      rawOf(keys.legacy) === successLegacy &&
-      rawOf(WORLD_INDEX_V3_KEY) === successIndex,
-    'L5 失败方（A）的清理没有误删成功方（B）的 v3 主档 / 权威 / 遗产 / 索引',
+    rawOf(keys.lock) === null && rawOf(keys.temp) === null,
+    'L5 操作结束后锁已释放，且没有遗留临时档',
+  )
+
+  // 外部标签页持锁时：回退与清理重试同样直接拒绝，且不改动 v2 / v3
+  const heldLock = JSON.stringify({
+    schemaVersion: 1,
+    scope: 'commit',
+    worldId,
+    owner: 'tab-other',
+    acquiredAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+  })
+  mock.setItem(keys.lock, heldLock)
+  const v2Before = rawOf(worldSaveKeys(worldId).primary)
+  const v3Before = rawOf(keys.primary)
+  const blockedRestore = restoreV2Backup(worldId)
+  assert(
+    blockedRestore.status === 'blocked' && blockedRestore.reason === 'lock_held',
+    'L6 锁被其他标签页持有时，回退返回 blocked/lock_held',
   )
   assert(
-    rawOf(keys.claim) === null && rawOf(keys.temp) === null,
-    'L6 并发结束后没有遗留提交声明与临时档',
+    rawOf(worldSaveKeys(worldId).primary) === v2Before &&
+      rawOf(keys.primary) === v3Before &&
+      rawOf(keys.authority) !== null,
+    'L7 被锁拒绝的回退没有改动 v2 / v3 数据，权威仍可读',
   )
-  const reloadL = loadAuthoritativeWorld(worldId)
+  const commitWhileHeld = commitV3(worldId, { now: 600, migrationId: 'held' })
   assert(
-    reloadL.status === 'v3' && reloadL.save.runId === 'run-race',
-    'L7 并发结束后从正常入口仍可进入该世界',
+    commitWhileHeld.status === 'blocked' && commitWhileHeld.reason === 'lock_held',
+    'L8 锁被持有时升级同样被拒绝',
+  )
+
+  // 过期锁可接管，避免崩溃留下的锁永久阻塞
+  mock.setItem(keys.lock, JSON.stringify({
+    schemaVersion: 1,
+    scope: 'commit',
+    worldId,
+    owner: 'stale-tab',
+    acquiredAt: 1,
+    expiresAt: 2,
+  }))
+  const takeover = commitV3(worldId, { now: 10_000, migrationId: 'takeover' })
+  assert(
+    takeover.status === 'already_v3',
+    'L9 过期锁不阻塞后续操作（权威已存在时幂等返回）',
+  )
+  assert(
+    rawOf(keys.lock) === null && takeover.warnings.some((warn) => warn.includes('过期')),
+    'L10 过期锁被接管并释放，返回接管警告',
+  )
+
+  // 释放锁失败 → 成功结果带警告，租约到期后可被接管
+  mock.faults = { failRemoveKeys: new Set([keys.lock]) }
+  const releaseFail = commitV3(worldId, { now: 20_000, migrationId: 'release-fail' })
+  mock.faults = {}
+  assert(
+    releaseFail.status === 'already_v3' &&
+      releaseFail.warnings.some((warn) => warn.includes('操作锁释放失败')),
+    'L11 锁释放失败时仍返回成功结果，并给出释放失败警告',
+  )
+  assert(
+    rawOf(keys.lock) !== null,
+    'L12 释放失败后锁保留到租约到期（期间其他标签页会被拒绝）',
   )
 }
 
@@ -1268,6 +1341,143 @@ section('M. 冻结后失败、v2 又推进：保留首次冻结、迁移较新�
     resumedAfterRollback.status === 'success' &&
       loadAuthoritativeSave(worldId).status === 'v3',
     'M10 回退后可从最后有效 v2 继续完成升级',
+  )
+}
+
+/* ============================================================
+ * O. 两个不同世界并发升级：共享索引登记
+ * ============================================================ */
+
+section('O. 两个不同世界并发升级：共享索引登记不互相覆盖')
+
+{
+  resetAll()
+  const pairA = 'world-pair-a'
+  const pairB = 'world-pair-b'
+  seedWorld(pairA, makeV2Save('run-pair-a', 2))
+  seedWorld(pairB, makeV2Save('run-pair-b', 2))
+  let tabB: ReturnType<typeof commitV3> | null = null
+  let fired = false
+  mock.faults = {
+    onBeforeGet: (key) => {
+      // A 读取共享索引锁时插入 B 的完整升级（两个世界各自持自己的世界锁）
+      if (fired || key !== WORLD_INDEX_V3_LOCK_KEY) return
+      fired = true
+      tabB = commitV3(pairB, { now: 600, migrationId: 'pair-b' })
+    },
+  }
+  const tabA = commitV3(pairA, { now: 600, migrationId: 'pair-a' })
+  mock.faults = {}
+
+  const b = tabB as ReturnType<typeof commitV3> | null
+  assert(
+    tabA.status === 'success' && b !== null && b.status === 'success',
+    'O1 两个不同世界并发升级都成功',
+  )
+  const index = readWorldIndexV3()
+  assert(
+    index.status === 'valid' &&
+      index.index.worlds.some((entry) => entry.worldId === pairA) &&
+      index.index.worlds.some((entry) => entry.worldId === pairB),
+    'O2 共享索引同时保留两个世界的登记（读改写受全局锁保护，不互相覆盖）',
+  )
+  const listed = listAuthoritativeWorlds()
+  const entryA = listed.items.find((item) => item.worldId === pairA)
+  const entryB = listed.items.find((item) => item.worldId === pairB)
+  assert(
+    entryA !== undefined && entryA.source === 'v3' &&
+      entryB !== undefined && entryB.source === 'v3',
+    'O3 两个世界都能从正常入口发现',
+  )
+  const loadedA = entryA ? loadAuthoritativeWorld(entryA.worldId) : null
+  const loadedB = entryB ? loadAuthoritativeWorld(entryB.worldId) : null
+  assert(
+    loadedA !== null && loadedA.status === 'v3' && loadedA.save.runId === 'run-pair-a' &&
+      loadedB !== null && loadedB.status === 'v3' && loadedB.save.runId === 'run-pair-b',
+    'O4 两个世界各自加载到自己的存档（登记与数据不串档）',
+  )
+  assert(
+    rawOf(WORLD_INDEX_V3_LOCK_KEY) === null,
+    'O5 共享索引锁在写完后已释放',
+  )
+}
+
+/* ============================================================
+ * P. 清理重试边界
+ * ============================================================ */
+
+section('P. 清理重试边界：只处理该次回退登记的残留')
+
+{
+  // P1-P2 没有回退残留登记时，拒绝清理未知 v3 数据
+  resetAll()
+  seedWorld('world-residue-unknown', makeV2Save('run-residue-unknown', 2))
+  commitV3('world-residue-unknown', { now: 700, migrationId: 'm-ru' })
+  const ruKeys = worldSaveKeysV3('world-residue-unknown')
+  mock.removeItem(ruKeys.authority)
+  const ruPrimary = rawOf(ruKeys.primary)
+  const unknown = restoreV2Backup('world-residue-unknown')
+  assert(
+    unknown.status === 'blocked' && unknown.reason === 'no_rollback_residue',
+    'P1 没有回退残留登记时拒绝清理未知 v3 数据',
+  )
+  assert(
+    rawOf(ruKeys.primary) === ruPrimary && rawOf(ruKeys.temp) === null,
+    'P2 拒绝清理时 v3 主档字节完全不变',
+  )
+
+  // P3-P5 残留字节已被后续写入替换 → 拒绝删除，且不重写 v2
+  resetAll()
+  seedWorld('world-residue-superseded', makeV2Save('run-residue-superseded', 2))
+  commitV3('world-residue-superseded', { now: 710, migrationId: 'm-rs' })
+  const rsKeys = worldSaveKeysV3('world-residue-superseded')
+  const rsV2 = worldSaveKeys('world-residue-superseded')
+  mock.faults = { failRemoveKeys: new Set([rsKeys.primary]) }
+  const partial = restoreV2Backup('world-residue-superseded')
+  mock.faults = {}
+  assert(
+    partial.status === 'restored' && rawOf(rsKeys.rollback) !== null,
+    'P3 部分回退留下本次回退的残留登记',
+  )
+  const v2AfterRollback = rawOf(rsV2.primary)
+  // 模拟后来的升级写入了新的 v3 主档（字节与登记不同）
+  const newer = JSON.parse(rawOf(rsKeys.primary) as string) as Record<string, unknown>
+  newer.runId = 'run-newer'
+  mock.setItem(rsKeys.primary, JSON.stringify(newer))
+  const supersededPrimary = rawOf(rsKeys.primary)
+  const superseded = restoreV2Backup('world-residue-superseded')
+  assert(
+    superseded.status === 'blocked' && superseded.reason === 'residue_superseded',
+    'P4 残留字节已被后续写入替换时拒绝删除（residue_superseded）',
+  )
+  assert(
+    rawOf(rsKeys.primary) === supersededPrimary &&
+      rawOf(rsV2.primary) === v2AfterRollback &&
+      rawOf(rsKeys.rollback) !== null,
+    'P5 拒绝时既不删除新数据、也不重写 v2 主档，登记保留',
+  )
+
+  // P6-P7 该世界真正再次成功升级：旧残留登记被清除，新数据不受影响
+  resetAll()
+  seedWorld('world-residue-reupgrade', makeV2Save('run-reupgrade', 2))
+  commitV3('world-residue-reupgrade', { now: 720, migrationId: 'm-re' })
+  const reKeys = worldSaveKeysV3('world-residue-reupgrade')
+  mock.faults = { failRemoveKeys: new Set([reKeys.primary]) }
+  restoreV2Backup('world-residue-reupgrade')
+  mock.faults = {}
+  assert(
+    rawOf(reKeys.rollback) !== null,
+    'P6 部分回退后存在残留登记（准备再次升级）',
+  )
+  const reupgrade = commitV3('world-residue-reupgrade', { now: 730, migrationId: 'm-re2' })
+  assert(
+    reupgrade.status === 'success' && rawOf(reKeys.rollback) === null,
+    'P7 再次成功升级后清除旧的残留登记',
+  )
+  const reupgraded = loadAuthoritativeSave('world-residue-reupgrade')
+  assert(
+    reupgraded.status === 'v3' && reupgraded.authority.migrationId === 'm-re2',
+    'P8 重新升级的数据完整可读，未被残留清理影响',
   )
 }
 
