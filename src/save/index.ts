@@ -43,3 +43,7 @@ export * from './worldCreation'
 
 // P3-B1-B4 第一批：v3 持久化切换与回退保护（不接入正式 App）
 export * from './v3Authority'
+
+// P3-B1-B4 第二批：v3 连续保存与正式运行入口
+export * from './v3SaveCommit'
+export * from './v3WorldRuntime'

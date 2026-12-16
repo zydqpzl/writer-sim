@@ -157,7 +157,7 @@ function blockError(reasons: BootBlockReason[]): string {
  * - stepId 必须属于该链，且 stepDepth 必须等于从起始步骤到该步骤的最短跳转数。
  * 任一条件不满足均返回失败，由调用方阻断恢复并保留原始数据。
  */
-function checkSavedEventChain(
+export function checkSavedEventChain(
   state: SaveEventChainState,
 ):
   | { ok: true; chain: EventChain | null; stepId: string | null; depth: number }

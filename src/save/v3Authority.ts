@@ -62,8 +62,17 @@ import { loadWorldSave } from './worldSaveStorage'
 import { loadWorldRegistry } from './worldStorage'
 import type { LegacyProfile } from '../data/legacy'
 
-/** 权威记录信封版本（与 GameSave 的 schemaVersion 无关） */
-export const V3_AUTHORITY_SCHEMA_VERSION = 1 as const
+/**
+ * 权威记录信封版本（与 GameSave 的 schemaVersion 无关）。
+ *
+ * v2 版本新增了持续保存所需的提交信息：提交版本（saveRevision）、
+ * 本局 runId、上一版已提交存档校验和（prevSaveChecksum）与提交时间。
+ * v1 记录（仅含升级时的存档校验和）仍然可读，按提交版本 0 处理。
+ */
+export const V3_AUTHORITY_SCHEMA_VERSION = 2 as const
+
+/** 旧版权威记录信封版本（第一批写入的记录），只读兼容 */
+export const V3_AUTHORITY_LEGACY_SCHEMA_VERSION = 1 as const
 
 /** 冻结备份来源信息的信封版本 */
 export const V2_FREEZE_META_SCHEMA_VERSION = 1 as const
@@ -81,7 +90,8 @@ export const V3_AUTHORITY_COMMIT_STEP = 'authority_write' as const
  * 存储原语
  * ============================================================ */
 
-function readRaw(
+/** @internal 供 v3 保存提交模块复用，不参与对外语义 */
+export function readRaw(
   key: string,
 ): { ok: true; value: string | null } | { ok: false; error: string } {
   try {
@@ -94,7 +104,8 @@ function readRaw(
   }
 }
 
-function writeRaw(key: string, value: string): string | null {
+/** @internal 供 v3 保存提交模块复用 */
+export function writeRaw(key: string, value: string): string | null {
   try {
     window.localStorage.setItem(key, value)
     return null
@@ -103,7 +114,8 @@ function writeRaw(key: string, value: string): string | null {
   }
 }
 
-function removeKey(key: string): string | null {
+/** @internal 供 v3 保存提交模块复用 */
+export function removeKey(key: string): string | null {
   try {
     window.localStorage.removeItem(key)
     return null
@@ -133,7 +145,20 @@ export interface V3AuthorityRecord {
   saveKey: string
   saveSchemaVersion: number
   saveBytes: number
-  saveChecksum: string
+  /**
+   * v3 主档字节校验和（= 当前已提交存局的校验信息）。
+   * null 表示该世界已升级为 v3 权威，但当前没有进行中的存局（结算 / 清档后）。
+   */
+  saveChecksum: string | null
+  /** 提交版本：每次成功保存 / 清档都 +1，用于拒绝落后页面的过时快照 */
+  saveRevision: number
+  /** 当前已提交存局的 runId；没有存局时为 null */
+  saveRunId: string | null
+  /** 上一版已提交存局的校验和与字节数（持续保存的可恢复基线） */
+  prevSaveChecksum: string | null
+  prevSaveBytes: number | null
+  /** 最近一次提交（保存 / 清档 / 遗产写入）的时间 */
+  committedAt: number
   /** 迁移时的 v2 遗产来源（审计信息，不再作为权威来源） */
   legacyKey: string
   legacySource: 'primary' | 'temp' | 'none'
@@ -221,7 +246,8 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
     return { status: 'corrupted', error: parsed.error, raw: read.value }
   }
   const value = parsed.value
-  if (value.schemaVersion !== V3_AUTHORITY_SCHEMA_VERSION) {
+  const isLegacyV1 = value.schemaVersion === V3_AUTHORITY_LEGACY_SCHEMA_VERSION
+  if (!isLegacyV1 && value.schemaVersion !== V3_AUTHORITY_SCHEMA_VERSION) {
     return {
       status: 'incompatible',
       schemaVersion: value.schemaVersion as number,
@@ -232,7 +258,6 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
   const requiredStrings = [
     'worldId',
     'saveKey',
-    'saveChecksum',
     'legacyKey',
     'legacyV3Key',
     'freezeKey',
@@ -246,9 +271,44 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
       return { status: 'corrupted', error: `权威记录字段 ${field} 必须是字符串`, raw: read.value }
     }
   }
+  // 旧记录必须登记存档校验和；v2 记录允许 null（已升级但当前没有进行中的存局）
+  if (isLegacyV1 && typeof value.saveChecksum !== 'string') {
+    return { status: 'corrupted', error: '权威记录字段 saveChecksum 必须是字符串', raw: read.value }
+  }
   for (const field of ['saveSchemaVersion', 'saveBytes', 'freezeBytes', 'migratedAt'] as const) {
     if (!isFiniteNumber(value[field])) {
       return { status: 'corrupted', error: `权威记录字段 ${field} 必须是有效数字`, raw: read.value }
+    }
+  }
+  // v2 记录允许「已升级但当前没有进行中的存局」：校验和与 runId 为 null
+  if (!isLegacyV1) {
+    if (value.saveChecksum !== null && typeof value.saveChecksum !== 'string') {
+      return { status: 'corrupted', error: '权威记录字段 saveChecksum 非法', raw: read.value }
+    }
+    if (!isFiniteNumber(value.saveRevision) || (value.saveRevision as number) < 0) {
+      return { status: 'corrupted', error: '权威记录字段 saveRevision 非法', raw: read.value }
+    }
+    if (value.saveRunId !== null && typeof value.saveRunId !== 'string') {
+      return { status: 'corrupted', error: '权威记录字段 saveRunId 非法', raw: read.value }
+    }
+    if (value.prevSaveChecksum !== null && typeof value.prevSaveChecksum !== 'string') {
+      return { status: 'corrupted', error: '权威记录字段 prevSaveChecksum 非法', raw: read.value }
+    }
+    if (value.prevSaveBytes !== null && !isFiniteNumber(value.prevSaveBytes)) {
+      return { status: 'corrupted', error: '权威记录字段 prevSaveBytes 非法', raw: read.value }
+    }
+    if (!isFiniteNumber(value.committedAt)) {
+      return { status: 'corrupted', error: '权威记录字段 committedAt 非法', raw: read.value }
+    }
+    if (
+      value.saveChecksum === null &&
+      (value.saveRunId !== null || value.saveBytes !== 0)
+    ) {
+      return {
+        status: 'corrupted',
+        error: '权威记录声明无存局，但仍登记了 runId 或字节数',
+        raw: read.value,
+      }
     }
   }
   if (value.worldId !== worldId) {
@@ -285,7 +345,22 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
     }
   }
 
-  return { status: 'valid', record: value as unknown as V3AuthorityRecord, raw: read.value }
+  return {
+    status: 'valid',
+    record: isLegacyV1
+      ? {
+          ...(value as unknown as V3AuthorityRecord),
+          schemaVersion: V3_AUTHORITY_SCHEMA_VERSION,
+          // 旧记录只有升级时的存档校验和：提交版本视为 0，没有上一版基线
+          saveRevision: 0,
+          saveRunId: null,
+          prevSaveChecksum: null,
+          prevSaveBytes: null,
+          committedAt: value.migratedAt as number,
+        }
+      : (value as unknown as V3AuthorityRecord),
+    raw: read.value,
+  }
 }
 
 export type V2FreezeReadResult =
@@ -494,6 +569,14 @@ export interface WorldIndexV3Entry {
 export interface WorldIndexV3 {
   schemaVersion: typeof WORLD_INDEX_V3_SCHEMA_VERSION
   worlds: WorldIndexV3Entry[]
+  /**
+   * v3 世界的当前选择。
+   *
+   * 旧版索引只维护 v1 世界的 currentWorldId，旧版标签页清除世界或改写索引时
+   * 会丢掉 v3 世界；因此已升级 / 新建 v3 世界的选择记录在 v3 索引内，
+   * 启动解析优先使用它（可选字段，兼容第一批写入的索引）。
+   */
+  currentWorldId?: string | null
 }
 
 export type WorldIndexV3ReadResult =
@@ -515,6 +598,19 @@ export function readWorldIndexV3(): WorldIndexV3ReadResult {
   }
   if (!Array.isArray(value.worlds)) {
     return { status: 'corrupted', error: 'v3 世界索引 worlds 必须是数组' }
+  }
+  if (value.currentWorldId !== undefined && value.currentWorldId !== null) {
+    if (typeof value.currentWorldId !== 'string') {
+      return { status: 'corrupted', error: 'v3 世界索引 currentWorldId 必须是字符串或 null' }
+    }
+    try {
+      assertValidWorldId(value.currentWorldId)
+    } catch (e) {
+      return {
+        status: 'corrupted',
+        error: `v3 世界索引 currentWorldId: ${e instanceof Error ? e.message : String(e)}`,
+      }
+    }
   }
   const seen = new Set<string>()
   for (let i = 0; i < value.worlds.length; i++) {
@@ -597,6 +693,7 @@ function registerWorldInIndexV3Locked(worldId: string, now: number): string | nu
   const next: WorldIndexV3 = {
     schemaVersion: WORLD_INDEX_V3_SCHEMA_VERSION,
     worlds: [...index.worlds, { worldId, name, createdAt, upgradedAt: now }],
+    ...(index.currentWorldId === undefined ? {} : { currentWorldId: index.currentWorldId }),
   }
   const write = writeRawTwoStep(
     WORLD_INDEX_V3_KEY,
@@ -609,6 +706,62 @@ function registerWorldInIndexV3Locked(worldId: string, now: number): string | nu
     return 'v3 世界索引回读校验失败'
   }
   return null
+}
+
+/**
+ * 写入 v3 索引的「当前世界」指针（须已持有 v3 持久化排他锁）。
+ *
+ * 返回 null 表示成功，否则返回错误文本。
+ * 目标世界必须已登记在 v3 索引内，避免把选择指向未登记世界。
+ */
+export function setCurrentWorldInIndexV3Locked(
+  worldId: string | null,
+): string | null {
+  const existing = readWorldIndexV3()
+  if (existing.status === 'corrupted') {
+    return `v3 世界索引损坏，拒绝写入: ${existing.error}`
+  }
+  const index: WorldIndexV3 =
+    existing.status === 'valid'
+      ? existing.index
+      : { schemaVersion: WORLD_INDEX_V3_SCHEMA_VERSION, worlds: [] }
+  if (worldId !== null && !index.worlds.some((entry) => entry.worldId === worldId)) {
+    return `世界 ${worldId} 未登记在 v3 索引中，拒绝切换`
+  }
+  const next: WorldIndexV3 = {
+    schemaVersion: WORLD_INDEX_V3_SCHEMA_VERSION,
+    worlds: index.worlds,
+    currentWorldId: worldId,
+  }
+  const write = writeRawTwoStep(
+    WORLD_INDEX_V3_KEY,
+    WORLD_INDEX_V3_TEMP_KEY,
+    JSON.stringify(next),
+  )
+  if (!write.ok) return `v3 世界索引写入失败（${write.stage}）: ${write.error}`
+  const readBack = readWorldIndexV3()
+  if (readBack.status !== 'valid') return 'v3 世界索引回读校验失败'
+  if ((readBack.index.currentWorldId ?? null) !== worldId) {
+    return 'v3 世界索引 currentWorldId 回读不一致'
+  }
+  return null
+}
+
+/** 在当前选择锁内写入 v3 当前世界指针（供正式世界切换使用） */
+export async function setCurrentWorldV3(
+  worldId: string | null,
+): Promise<{ ok: true } | { ok: false; reason: string; error: string }> {
+  if (worldId !== null) assertValidWorldId(worldId)
+  const locked = await withV3PersistenceLock(() =>
+    setCurrentWorldInIndexV3Locked(worldId),
+  )
+  if (!locked.ok) {
+    return { ok: false, reason: locked.reason, error: locked.error }
+  }
+  if (locked.value !== null) {
+    return { ok: false, reason: 'index_write_failed', error: locked.value }
+  }
+  return { ok: true }
 }
 
 /* ============================================================
@@ -847,6 +1000,14 @@ export function loadAuthoritativeSave(
   }
 
   const keys = worldSaveKeysV3(worldId)
+  // 已升级但当前没有进行中的存局（结算 / 清档后）：不属于「异常」，但也无存档可恢复
+  if (authorityRead.record.saveChecksum === null) {
+    return {
+      status: 'blocked',
+      reason: 'v3_missing',
+      error: '权威记录存在但当前没有进行中的存局（已结算或已清档）',
+    }
+  }
   const read = readRaw(keys.primary)
   if (!read.ok) {
     return { status: 'blocked', reason: 'v3_read_error', error: read.error }
@@ -1041,8 +1202,9 @@ function probeV2Source(worldId: string):
   }
 }
 
-/** 两步写入原始字符串（写临时 → 回读比对 → 写主 → 删临时） */
-function writeRawTwoStep(
+/** 两步写入原始字符串（写临时 → 回读比对 → 写主 → 删临时）
+ *  @internal 供 v3 保存提交模块复用 */
+export function writeRawTwoStep(
   primaryKey: string,
   tempKey: string,
   value: string,
@@ -1418,6 +1580,12 @@ function commitV3Locked(
     saveSchemaVersion: CANDIDATE_V3_SCHEMA_VERSION,
     saveBytes: v3Raw.length,
     saveChecksum: v3Checksum,
+    // 升级即第 0 版提交：当前存局就是迁移产出的 v3 存档
+    saveRevision: 0,
+    saveRunId: source.save.runId,
+    prevSaveChecksum: null,
+    prevSaveBytes: null,
+    committedAt: now,
     legacyKey: worldSaveKeys(worldId).legacy,
     legacySource: legacyCopy.source,
     legacyChecksum: legacyCopy.checksum,

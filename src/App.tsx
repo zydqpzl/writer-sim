@@ -34,8 +34,8 @@ import { OPEN_PLATFORM_LIST } from './data/platforms'
 import type { NovelPlatformId } from './types/platform'
 import { useGame } from './hooks/useGame'
 import type { BootBlockReason, BootWarning } from './save/worldBoot'
-import { getWorldMeta, listWorlds, setCurrentWorld } from './save/worldLifecycle'
-import type { WorldMeta } from './save/worldTypes'
+import type { RuntimeWorldEntry } from './save/v3WorldRuntime'
+import { listRuntimeWorlds } from './save/v3WorldRuntime'
 
 const BOOT_WARNING_LABEL: Record<BootWarning, string> = {
   registry_temp_not_promoted: '世界索引来自临时 key（尚未提升）',
@@ -114,6 +114,7 @@ export default function App() {
     authorProfile,
     bootStatus,
     worldBoot,
+    bootError,
     dismissSaveError,
     runtimeWorldId,
     createWorld,
@@ -121,6 +122,12 @@ export default function App() {
     refreshWorldBoot,
     saveStatus,
     retrySave,
+    persistenceMode,
+    saveErrorMessage,
+    createWorldV3,
+    upgradeWorld,
+    rollbackWorld,
+    switchWorld,
   } = useGame()
 
   const activeProject = state.careerProjects.find(
@@ -168,9 +175,9 @@ export default function App() {
   // 存档异常弹窗操作失败错误
   const [dismissError, setDismissError] = useState<string | null>(null)
 
-  // ====== W1-D4 世界管理 ======
+  // ====== W1-D4 世界管理（P3-B1-B4 第二批：合并 v3 世界） ======
   const [worldSelectOpen, setWorldSelectOpen] = useState(false)
-  const [worldList, setWorldList] = useState<WorldMeta[]>([])
+  const [worldList, setWorldList] = useState<RuntimeWorldEntry[]>([])
   const [worldListError, setWorldListError] = useState<string | null>(null)
   const [worldActionError, setWorldActionError] = useState<string | null>(null)
   const [worldSwitching, setWorldSwitching] = useState(false)
@@ -179,12 +186,13 @@ export default function App() {
   const [worldCreating, setWorldCreating] = useState(false)
   const [createWorldError, setCreateWorldError] = useState<string | null>(null)
   const [noWorldList, setNoWorldList] = useState<
-    { items: WorldMeta[] } | { error: string } | null
+    { items: RuntimeWorldEntry[] } | { error: string } | null
   >(null)
+  // 升级 / 回退结果提示（世界选择弹窗内展示）
+  const [worldActionResult, setWorldActionResult] = useState<string | null>(null)
 
   // no_world 时只读加载列表：区分“确实没有世界”“有世界但未选中”和“索引读取失败”。
-  // 索引为空时 listWorlds 会返回“索引不存在”，必须按启动原因判定为空列表，
-  // 否则会把首次创建误判成索引错误。
+  // 索引为空时列表为空，必须按启动原因判定，否则会把首次创建误判成索引错误。
   useEffect(() => {
     if (bootStatus !== 'no_world') {
       setNoWorldList(null)
@@ -194,13 +202,18 @@ export default function App() {
       setNoWorldList({ items: [] })
       return
     }
-    setNoWorldList(listWorlds())
+    const listed = listRuntimeWorlds()
+    if (listed.error) {
+      setNoWorldList({ error: listed.error })
+    } else {
+      setNoWorldList({ items: listed.items })
+    }
   }, [bootStatus, worldBoot])
 
   const openWorldSelect = () => {
     if (switchInFlightRef.current) return
-    const result = listWorlds()
-    if ('error' in result) {
+    const result = listRuntimeWorlds()
+    if (result.error) {
       setWorldList([])
       setWorldListError(result.error)
     } else {
@@ -208,56 +221,82 @@ export default function App() {
       setWorldListError(null)
     }
     setWorldActionError(null)
+    setWorldActionResult(null)
     setWorldSelectOpen(true)
   }
 
-  /** 切换前保存保护：仅 idle / success 直接放行；error / paused 必须重试成功；
-   *  其他无法确认的状态一律阻止，避免丢弃待保存数据。 */
-  const flushPendingSave = (): string | null => {
-    if (saveStatus === 'idle' || saveStatus === 'success') return null
-    if (saveStatus === 'error' || saveStatus === 'paused') {
-      const result = retrySave()
-      if (result.status === 'success') return null
-      return result.error ?? '存档重试失败'
-    }
-    return '无法确认当前存档状态，已阻止切换'
-  }
-
-  const handleSelectWorld = (targetWorldId: string) => {
+  const handleSelectWorld = async (targetWorldId: string) => {
     if (switchInFlightRef.current) return
     switchInFlightRef.current = true
     setWorldSwitching(true)
     setWorldActionError(null)
+    setWorldActionResult(null)
     try {
-      const metaResult = getWorldMeta(targetWorldId)
-      if ('error' in metaResult) {
-        setWorldActionError(metaResult.error)
-        return
-      }
-      if (metaResult.meta.deletedAt !== null) {
-        setWorldActionError('目标世界已删除，不能切换。')
-        return
-      }
       if (targetWorldId === runtimeWorldId) {
         setWorldSelectOpen(false)
         return
       }
-
-      const saveError = flushPendingSave()
-      if (saveError) {
-        setWorldActionError(`当前世界存档尚未保存成功，已取消切换：${saveError}`)
+      const result = await switchWorld(targetWorldId)
+      if (result.status === 'blocked') {
+        setWorldActionError(
+          result.error.includes('已取消切换')
+            ? result.error
+            : `已取消切换：${result.error}`,
+        )
         return
       }
-
-      const setResult = setCurrentWorld(targetWorldId)
-      if ('error' in setResult) {
-        setWorldActionError(setResult.error)
-        return
-      }
-
       // 只有索引更新成功后才重新执行启动解析
       setWorldSelectOpen(false)
-      refreshWorldBoot()
+    } catch (e) {
+      setWorldActionError(e instanceof Error ? e.message : String(e))
+    } finally {
+      switchInFlightRef.current = false
+      setWorldSwitching(false)
+    }
+  }
+
+  const handleUpgradeWorld = async (targetWorldId: string) => {
+    if (switchInFlightRef.current) return
+    switchInFlightRef.current = true
+    setWorldSwitching(true)
+    setWorldActionError(null)
+    setWorldActionResult(null)
+    try {
+      const result = await upgradeWorld(targetWorldId)
+      if (result.status === 'blocked') {
+        setWorldActionError(`升级失败：${result.error}`)
+        return
+      }
+      setWorldActionResult(
+        result.status === 'already_v3'
+          ? '该世界已经是 v3 权威世界，已回读校验通过。'
+          : `已升级为 v3 并回读成功（提交版本 ${result.revision}）。此后该世界使用 v3 日结与 v3 保存。`,
+      )
+      setWorldSelectOpen(false)
+    } catch (e) {
+      setWorldActionError(e instanceof Error ? e.message : String(e))
+    } finally {
+      switchInFlightRef.current = false
+      setWorldSwitching(false)
+    }
+  }
+
+  const handleRollbackWorld = async (targetWorldId: string) => {
+    if (switchInFlightRef.current) return
+    switchInFlightRef.current = true
+    setWorldSwitching(true)
+    setWorldActionError(null)
+    setWorldActionResult(null)
+    try {
+      const result = await rollbackWorld(targetWorldId)
+      if (result.status === 'blocked') {
+        setWorldActionError(`回退失败：${result.error}`)
+        return
+      }
+      const lost =
+        result.lostDays === null ? '无法统计' : `${result.lostDays} 天`
+      setWorldActionResult(`已回退到 v2 冻结备份，丢失的 v3 进度：${lost}。`)
+      setWorldSelectOpen(false)
     } catch (e) {
       setWorldActionError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -278,6 +317,25 @@ export default function App() {
         setCreateWorldError(result.error)
       }
       // created：createWorld 内部已调用 refreshWorldBoot，不得重复刷新
+    } catch (e) {
+      setCreateWorldError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setWorldCreating(false)
+    }
+  }
+
+  /** 新建 v3 世界：独立创建路径，不写任何 v2 主档 / 遗产 / 旧版登记 */
+  const handleCreateWorldV3 = async () => {
+    if (worldCreating || worldCreationRunning) return
+    setWorldCreating(true)
+    setCreateWorldError(null)
+    try {
+      const result = await createWorldV3({
+        worldName: worldName.trim() || undefined,
+      })
+      if (result.status === 'blocked') {
+        setCreateWorldError(result.error)
+      }
     } catch (e) {
       setCreateWorldError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -433,6 +491,7 @@ export default function App() {
               {bootStatus === 'no_world' && '暂无可用世界'}
               {bootStatus === 'world_data_error' && '世界数据不可进入'}
               {bootStatus === 'world_transition' && '只读过渡状态'}
+              {bootStatus === 'v3_blocked' && 'v3 世界数据异常'}
             </h2>
           </div>
           <p className="mb-3 text-sm text-slate-600">
@@ -454,7 +513,24 @@ export default function App() {
               '当前世界的人生存档或遗产不可用，已中止进入。损坏数据不会被删除、覆盖或默认化。'}
             {bootStatus === 'world_transition' &&
               '已读取当前世界的存档与遗产，但完整人生生命周期尚未接入；D3 完成前不开放正常游戏。'}
+            {bootStatus === 'v3_blocked' &&
+              '当前世界的 v3 权威数据不可用，启动已中止。不会静默回落到旧版数据；原始数据已保留。'}
           </p>
+
+          {/* v3 权威数据异常：明确展示阻断原因，不静默回落 v2 */}
+          {bootStatus === 'v3_blocked' && (
+            <div className="mb-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-600">
+              <div className="font-medium">阻断原因</div>
+              <p className="mt-1 break-all">{bootError ?? '未提供可读的错误信息'}</p>
+              <button
+                type="button"
+                onClick={() => refreshWorldBoot()}
+                className="mt-2 rounded-lg bg-rose-100 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-200"
+              >
+                重试启动
+              </button>
+            </div>
+          )}
 
           {/* 迁移失败：展示启动编排保留的具体错误 */}
           {bootStatus === 'migration_error' && (
@@ -575,6 +651,19 @@ export default function App() {
                   >
                     {worldCreating || worldCreationRunning ? '正在创建世界…' : '创建世界'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleCreateWorldV3()
+                    }}
+                    disabled={worldCreating || worldCreationRunning}
+                    className="w-full rounded-lg bg-slate-700 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {worldCreating || worldCreationRunning ? '正在创建世界…' : '创建 v3 世界'}
+                  </button>
+                  <p className="text-[11px] text-slate-400">
+                    v3 世界使用独立创建路径（v3 存档 + v3 独占遗产 + v3 登记），不会生成旧版存档。
+                  </p>
                 </div>
               )}
 
@@ -588,12 +677,19 @@ export default function App() {
                       key={world.worldId}
                       type="button"
                       disabled={worldSwitching}
-                      onClick={() => handleSelectWorld(world.worldId)}
+                      onClick={() => {
+                        void handleSelectWorld(world.worldId)
+                      }}
                       className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-left hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium text-slate-800">
-                          {world.name}
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-sm font-medium text-slate-800">
+                            {world.name}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
+                            {world.source === 'v3' ? 'v3' : world.source === 'blocked' ? '异常' : 'v2'}
+                          </span>
                         </span>
                         <span className="mt-0.5 block truncate text-[11px] text-slate-400">
                           {world.worldId}
@@ -627,13 +723,15 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const result = dismissSaveError()
-                  if (result.status === 'ok') {
-                    setDismissError(null)
-                    setCareerSetupOpen(true)
-                  } else {
-                    setDismissError(result.error)
-                  }
+                  void (async () => {
+                    const result = await dismissSaveError()
+                    if (result.status === 'ok') {
+                      setDismissError(null)
+                      setCareerSetupOpen(true)
+                    } else {
+                      setDismissError(result.error)
+                    }
+                  })()
                 }}
                 className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white hover:bg-brand-600"
               >
@@ -645,7 +743,8 @@ export default function App() {
             bootStatus !== 'incompatible' &&
             bootStatus !== 'read_error' &&
             bootStatus !== 'already_settled' &&
-            bootStatus !== 'no_world' && (
+            bootStatus !== 'no_world' &&
+            bootStatus !== 'v3_blocked' && (
               <p className="text-xs text-slate-500">
                 W1-D1 过渡阶段：仅展示启动状态，不提供写入、删除或新局操作。
               </p>
@@ -673,6 +772,28 @@ export default function App() {
         onToggleDebug={() => setDebugOpen((v) => !v)}
         debugOpen={debugOpen}
       />
+
+      {/* 保存失败提示：v3 保存失败（含 Web Locks 不可用）必须明确告知，避免误以为已保存 */}
+      {(saveStatus === 'error' || saveStatus === 'paused') && saveErrorMessage && (
+        <div className="mx-auto w-full max-w-6xl px-5 pt-3">
+          <div className="flex items-start justify-between gap-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <span className="min-w-0 break-all">
+              {saveStatus === 'paused' ? '自动保存已暂停：' : ''}
+              {saveErrorMessage}
+              <span className="ml-1 text-rose-500">（{persistenceMode === 'v3' ? 'v3 存档' : 'v2 存档'}）</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void retrySave()
+              }}
+              className="shrink-0 rounded-md bg-rose-100 px-2 py-1 font-medium text-rose-700 hover:bg-rose-200"
+            >
+              重试保存
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 调试面板：顶栏点🛠展开 */}
       {debugOpen && (
@@ -1152,17 +1273,19 @@ export default function App() {
           totalLegacyPoints={legacyProfile.totalLegacyPoints + legacyPointsFor(ending)}
           settleError={settleError}
           onConfirm={(carriedCardId) => {
-            const result = settleEnding(carriedCardId)
-            if (result.status === 'settled' || result.status === 'already_settled') {
-              setSettleError(null)
-              setSetupOpen(true)
-              localStorage.removeItem('fs-current-profession')
-              setCareerSetupOpen(true)
-              setPendingProfession(null)
-            } else if (result.status === 'save_error') {
-              setSettleError(result.error)
-            }
-            // in_progress / no_ending：不推进界面
+            void (async () => {
+              const result = await settleEnding(carriedCardId)
+              if (result.status === 'settled' || result.status === 'already_settled') {
+                setSettleError(null)
+                setSetupOpen(true)
+                localStorage.removeItem('fs-current-profession')
+                setCareerSetupOpen(true)
+                setPendingProfession(null)
+              } else if (result.status === 'save_error') {
+                setSettleError(result.error)
+              }
+              // in_progress / no_ending：不推进界面
+            })()
           }}
         />
       )}
@@ -1185,14 +1308,16 @@ export default function App() {
             setPendingProfession(profession)
             setCareerSetupOpen(false)
             if (!setupOpen) {
-              const result = restart({ profession })
-              if (result.status === 'started') {
-                setRestartError(null)
-              } else if (result.status === 'save_error') {
-                // 写入失败：打开 LegacySetupModal 显示错误，让玩家重新尝试
-                setRestartError(result.error)
-                setSetupOpen(true)
-              }
+              void (async () => {
+                const result = await restart({ profession })
+                if (result.status === 'started') {
+                  setRestartError(null)
+                } else if (result.status === 'save_error') {
+                  // 写入失败：打开 LegacySetupModal 显示错误，让玩家重新尝试
+                  setRestartError(result.error)
+                  setSetupOpen(true)
+                }
+              })()
             }
           }}
         />
@@ -1210,15 +1335,21 @@ export default function App() {
             identity: StartingIdentity
             keptCardIds: string[]
           }) => {
-            const result = restart({ profession: pendingProfession, identity, keptCardIds })
-            if (result.status === 'started') {
-              setRestartError(null)
-              setSetupOpen(false)
-              localStorage.removeItem('fs-current-profession')
-              setPendingProfession(null)
-            } else if (result.status === 'save_error') {
-              setRestartError(result.error)
-            }
+            void (async () => {
+              const result = await restart({
+                profession: pendingProfession,
+                identity,
+                keptCardIds,
+              })
+              if (result.status === 'started') {
+                setRestartError(null)
+                setSetupOpen(false)
+                localStorage.removeItem('fs-current-profession')
+                setPendingProfession(null)
+              } else if (result.status === 'save_error') {
+                setRestartError(result.error)
+              }
+            })()
           }}
         />
       )}
@@ -1227,9 +1358,37 @@ export default function App() {
         open={worldSelectOpen}
         worlds={worldList}
         currentWorldId={runtimeWorldId}
+        currentWorldSource={
+          worldList.find((w) => w.worldId === runtimeWorldId)?.source ?? null
+        }
         busy={worldSwitching}
         error={worldListError ?? worldActionError}
-        onSelect={handleSelectWorld}
+        notice={worldActionResult}
+        onSelect={(worldId) => {
+          void handleSelectWorld(worldId)
+        }}
+        onUpgrade={(worldId) => {
+          void handleUpgradeWorld(worldId)
+        }}
+        onRollback={(worldId) => {
+          void handleRollbackWorld(worldId)
+        }}
+        onCreateWorld={(name) => {
+          void (async () => {
+            setWorldCreating(true)
+            try {
+              const result = await createWorldV3({ worldName: name.trim() || undefined })
+              if (result.status === 'blocked') {
+                setWorldActionError(result.error)
+                return
+              }
+              setWorldSelectOpen(false)
+            } finally {
+              setWorldCreating(false)
+            }
+          })()
+        }}
+        creating={worldCreating || worldCreationRunning}
         onClose={() => {
           if (!worldSwitching) setWorldSelectOpen(false)
         }}

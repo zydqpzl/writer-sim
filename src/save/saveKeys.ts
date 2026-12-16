@@ -132,8 +132,19 @@ export interface WorldSaveKeysV3 {
   primary: string
   /** v3 人生存档临时 key（两步写入保护） */
   temp: string
-  /** v3 权威标记 key：写入成功即 v3 成为权威版本 */
+  /**
+   * v3 上一版已提交存档 key（持续保存的可恢复基线）。
+   * 每次提交主档前把它写成「提交前主档的原始字节」，
+   * 主档与权威记录（校验信息）之间发生写入失败或页面中断时，
+   * 重启后可据此恢复到最近一次成功提交。
+   */
+  prev: string
+  /** v3 上一版存档临时 key */
+  prevTemp: string
+  /** v3 权威标记 key：写入成功即 v3 成为权威版本（同时承载提交版本与校验信息） */
   authority: string
+  /** v3 权威标记临时 key（两步写入保护） */
+  authorityTemp: string
   /** 回退残留登记 key：清理重试只处理该次回退自己留下的残留 */
   rollback: string
   /** v3 独占遗产副本：升级后遗产的唯一权威来源 */
@@ -168,7 +179,10 @@ export function worldSaveKeysV3(worldId: string): WorldSaveKeysV3 {
   return {
     primary: `${base}-save-v3`,
     temp: `${base}-save-v3.tmp`,
+    prev: `${base}-save-v3.prev`,
+    prevTemp: `${base}-save-v3.prev.tmp`,
     authority: `${base}-save-v3-authority`,
+    authorityTemp: `${base}-save-v3-authority.tmp`,
     rollback: `${base}-save-v3-rollback`,
     legacy: `${base}-legacy-v3`,
     legacyTemp: `${base}-legacy-v3.tmp`,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ActionDef,
   ActionType,
@@ -115,6 +115,20 @@ import type {
   WorldCreationResult,
 } from '../save/worldCreation'
 import { SAVE_SCHEMA_VERSION, GAME_VERSION } from '../save/saveTypes'
+import type { GameSaveV3 } from '../save/saveTypesV3'
+import { CANDIDATE_V3_SCHEMA_VERSION } from '../save/saveTypesV3'
+import {
+  resolveV3Boot,
+  selectRuntimeWorld,
+  createV3World as createV3WorldRuntime,
+  upgradeWorldToV3,
+  persistV3Legacy,
+} from '../save/v3WorldRuntime'
+import type { V3BootResult } from '../save/v3WorldRuntime'
+import { commitV3Save, clearV3Save } from '../save/v3SaveCommit'
+import type { V3SaveCommitResult } from '../save/v3SaveCommit'
+import { restoreV2Backup, setCurrentWorldV3 } from '../save/v3Authority'
+import { setCurrentWorld } from '../save/worldLifecycle'
 import {
   abandonWriterProject,
   applyInspirationToWriterProject,
@@ -440,6 +454,19 @@ function createEmptyPlatformEcosystem(): PlatformEcosystemState {
   return { npcs: [], leaderboards: [], rumors: [], interactions: [], memeTrends: [] }
 }
 
+/** 空 v3 生态：正式 v3 新局 / 无存局恢复时的起点 */
+function createEmptyPlatformEcosystemV3(): PlatformEcosystemStateV3 {
+  return {
+    authors: [],
+    books: [],
+    leaderboards: [],
+    interactions: [],
+    rumors: [],
+    memeTrends: [],
+    legacyLeaderboards: [],
+  }
+}
+
 /** 候选 v3 模式下把 GameState 里的 v2 平台生态置为空壳占位 */
 function withCandidatePlatformPlaceholder(
   state: GameState,
@@ -573,16 +600,35 @@ export type BootStatus =
   | 'no_world'
   | 'world_data_error'
   | 'world_transition'
+  // P3-B1-B4 第二批：v3 权威世界数据异常（明确阻断，不静默回落 v2）
+  | 'v3_blocked'
+
+/** 运行时 v2 路径保持同步返回，v3 路径（Web Locks）返回 Promise */
+export type MaybeAsync<T> = T | Promise<T>
+
+/** 运行时存档链：v2 = 旧版权威数据；v3 = 升级 / 新建后的 v3 权威数据 */
+export type RuntimeMode = 'v2' | 'v3'
+
+/** 启动结果共享字段（v3 运行时数据只在 runtimeMode === 'v3' 时存在） */
+interface BootMeta {
+  runtimeMode?: RuntimeMode
+  /** v3 当前提交版本（保存时作为 baseRevision 校验） */
+  v3Revision?: number
+  /** v3 权威记录登记的 runId（保存时作为 baseRunId 校验） */
+  v3RunId?: string | null
+  /** v3 平台生态（唯一权威来源，运行时与 GameState 分开放置） */
+  platformEcosystemV3?: PlatformEcosystemStateV3 | null
+}
 
 /** 启动初始化结果（W1-D1：不再由旧单存档直接决定） */
 type BootInit =
-  | {
+  | ({
       bootStatus: 'new_game'
       worldId: string
       legacyProfile: LegacyProfile
-      worldBoot: WorldBootResult
-    }
-  | {
+      worldBoot: WorldBootResult | null
+    } & BootMeta)
+  | ({
       bootStatus: 'restored'
       worldId: string
       legacyProfile: LegacyProfile
@@ -595,22 +641,23 @@ type BootInit =
         reason?: string
       }
       ending: Ending | null
-      worldBoot: WorldBootResult
-    }
-  | {
+      worldBoot: WorldBootResult | null
+    } & BootMeta)
+  | ({
       bootStatus: 'corrupted' | 'incompatible' | 'read_error' | 'already_settled'
       error: string
-    }
-  | {
+    } & BootMeta)
+  | ({
       bootStatus:
         | 'migration_error'
         | 'world_registry_error'
         | 'no_world'
         | 'world_data_error'
         | 'world_transition'
+        | 'v3_blocked'
       error?: string
-      worldBoot: WorldBootResult
-    }
+      worldBoot: WorldBootResult | null
+    } & BootMeta)
 
 /** 根据存档中的事件链状态重建运行时事件链
  *
@@ -688,15 +735,9 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const candidateBootRef = useRef<WorldBootResult | null>(
     options?.candidateBootV3 ?? null,
   )
-  const platformRuntimeKind: PlatformRuntimeKind =
-    candidateRuntimeRef.current === null ? 'v2' : 'candidate-v3'
-  // v3 候选模式下 GameState.platformEcosystem 只保留空壳占位，不承载第二份经营数据
-  const isCandidateV3 = platformRuntimeKind === 'candidate-v3'
-  // 候选 v3 平台生态：唯一权威来源（正式 v2 模式恒为 null）
-  const [platformEcosystemV3, setPlatformEcosystemV3] =
-    useState<PlatformEcosystemStateV3 | null>(
-      () => candidateRuntimeRef.current?.ecosystem ?? null,
-    )
+  // 候选 v3 隔离运行链（仅测试注入）：与正式 v3 运行链互斥
+  const isCandidateV3 =
+    candidateRuntimeRef.current !== null || candidateBootRef.current !== null
   // 失败日结的运行态记录：不写入 GameState，也不写入存档
   const [platformDailyFailure, setPlatformDailyFailure] =
     useState<PlatformDailyFailure | null>(null)
@@ -710,22 +751,129 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     // 候选 v3 隔离：绝不调用 runWorldBootSync（其迁移闸门会写存储）。
     // 只接受「显式注入的启动结果」或「只读启动入口」；两者都不产生可用世界时
     // 保持阻断状态（no_world / registry_error / world_data_error），不回落正式启动。
-    const boot = isCandidateV3
-      ? (candidateBootRef.current ?? runWorldBootSyncReadOnly())
-      : runWorldBootSync()
+    if (isCandidateV3) {
+      const boot = candidateBootRef.current ?? runWorldBootSyncReadOnly()
+      switch (boot.status) {
+        case 'new_game':
+          // W1-D3-A：人生存档为空 + 当前世界主遗产有效，使用该世界遗产开启新生命
+          return {
+            bootStatus: 'new_game',
+            worldId: boot.worldId,
+            legacyProfile: boot.legacy.data,
+            worldBoot: boot,
+          }
+        case 'restored':
+          // W1-D3-B2：启动编排已完成严格 primary-only 校验与事件链/结局校验，
+          // 这里只做数据映射，不读取任何旧全局遗产，也不产生写入。
+          return {
+            bootStatus: 'restored',
+            worldId: boot.worldId,
+            legacyProfile: boot.legacy.data,
+            save: boot.save.data,
+            chainState: {
+              chain: boot.chainState.chain,
+              stepId: boot.chainState.stepId,
+              depth: boot.chainState.depth,
+              valid: true,
+            },
+            ending: boot.ending,
+            worldBoot: boot,
+          }
+        case 'migration_failed':
+          return {
+            bootStatus: 'migration_error',
+            error: boot.error,
+            worldBoot: boot,
+          }
+        case 'registry_error':
+          return {
+            bootStatus: 'world_registry_error',
+            error: boot.error,
+            worldBoot: boot,
+          }
+        case 'no_world':
+          return { bootStatus: 'no_world', worldBoot: boot }
+        case 'world_blocked':
+          return {
+            bootStatus: 'world_data_error',
+            error: boot.error,
+            worldBoot: boot,
+          }
+        case 'world_transition':
+          return {
+            bootStatus: 'world_transition',
+            error: '当前处于只读过渡状态，D3 完成前暂不开放游戏',
+            worldBoot: boot,
+          }
+      }
+    }
+
+    // ====== P3-B1-B4 第二批：正式运行链按 v3 权威分流 ======
+    // 1) 已有 v3 权威的世界：只读 v3 主档与 v3 独占遗产，异常直接阻断；
+    // 2) 没有 v3 权威的世界：走既有 v2 启动链（含 W1-C 迁移闸门与升级入口）。
+    const v3Boot: V3BootResult = resolveV3Boot()
+    if (v3Boot.status === 'v3_restored') {
+      const v3Save = v3Boot.save
+      // GameState 中不承载 v3 生态：运行态使用空壳占位，v3 生态单独保存
+      const runtimeSave: GameSave = {
+        ...v3Save,
+        schemaVersion: SAVE_SCHEMA_VERSION,
+        state: {
+          ...v3Save.state,
+          platformEcosystem: createEmptyPlatformEcosystem(),
+        },
+      }
+      return {
+        bootStatus: 'restored',
+        worldId: v3Boot.worldId,
+        legacyProfile: v3Boot.legacy,
+        save: runtimeSave,
+        chainState: {
+          chain: v3Boot.chainState.chain,
+          stepId: v3Boot.chainState.stepId,
+          depth: v3Boot.chainState.depth,
+          valid: true,
+        },
+        ending: v3Boot.ending,
+        worldBoot: null,
+        runtimeMode: 'v3',
+        v3Revision: v3Boot.revision,
+        v3RunId: v3Boot.runId,
+        platformEcosystemV3: v3Save.state.platformEcosystem,
+      }
+    }
+    if (v3Boot.status === 'v3_new_game') {
+      return {
+        bootStatus: 'new_game',
+        worldId: v3Boot.worldId,
+        legacyProfile: v3Boot.legacy,
+        worldBoot: null,
+        runtimeMode: 'v3',
+        v3Revision: v3Boot.revision,
+        v3RunId: null,
+        platformEcosystemV3: createEmptyPlatformEcosystemV3(),
+      }
+    }
+    if (v3Boot.status === 'v3_blocked' || v3Boot.status === 'v3_index_error') {
+      return {
+        bootStatus: 'v3_blocked',
+        error: v3Boot.error,
+        worldBoot: null,
+      }
+    }
+
+    const boot = runWorldBootSync()
 
     switch (boot.status) {
       case 'new_game':
-        // W1-D3-A：人生存档为空 + 当前世界主遗产有效，使用该世界遗产开启新生命
         return {
           bootStatus: 'new_game',
           worldId: boot.worldId,
           legacyProfile: boot.legacy.data,
           worldBoot: boot,
+          runtimeMode: 'v2',
         }
       case 'restored':
-        // W1-D3-B2：启动编排已完成严格 primary-only 校验与事件链/结局校验，
-        // 这里只做数据映射，不读取任何旧全局遗产，也不产生写入。
         return {
           bootStatus: 'restored',
           worldId: boot.worldId,
@@ -739,6 +887,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
           },
           ending: boot.ending,
           worldBoot: boot,
+          runtimeMode: 'v2',
         }
       case 'migration_failed':
         return {
@@ -769,6 +918,29 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     }
   }, [bootVersion, isCandidateV3]) // 仅在首次渲染或显式刷新启动时执行
 
+  // 运行时存档链：正式 v3 / 正式 v2 / 候选（仅测试）
+  const isV3Runtime =
+    !isCandidateV3 && bootInit.runtimeMode === 'v3' &&
+    (bootInit.bootStatus === 'new_game' || bootInit.bootStatus === 'restored')
+  // 平台模拟引擎种类：正式 v3 与候选 v3 共用已验收的 v3 引擎，正式 v2 使用 v2 引擎
+  const platformRuntimeKind: PlatformRuntimeKind =
+    isCandidateV3 || isV3Runtime ? 'candidate-v3' : 'v2'
+  // GameState.platformEcosystem 是否只保留空壳占位（v3 生态单独持有，避免第二份经营数据）
+  const needsPlatformPlaceholder = isCandidateV3 || isV3Runtime
+  // v3 平台生态：正式 v3 与候选 v3 下都是唯一权威来源（正式 v2 模式恒为 null）
+  const [platformEcosystemV3, setPlatformEcosystemV3] =
+    useState<PlatformEcosystemStateV3 | null>(
+      () =>
+        candidateRuntimeRef.current?.ecosystem ??
+        bootInit.platformEcosystemV3 ??
+        null,
+    )
+  // v3 提交版本与 runId（保存时作为锁内校验基线）
+  const v3RevisionRef = useRef<number>(bootInit.v3Revision ?? 0)
+  const v3RunIdRef = useRef<string | null>(bootInit.v3RunId ?? null)
+  // v3 保存串行化：同一页面同一时刻只有一个提交在途
+  const v3SaveInFlightRef = useRef(false)
+
   // 遗产来源：正常启动（new_game / restored）一律使用当前世界启动探测得到的遗产。
   // 阻断状态不进入游戏，运行时占位使用默认构造函数，
   // 不再从旧全局 legacy key 读取并混入当前世界。
@@ -798,7 +970,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       return applyLegacyOpeningEffects(s, legacyProfile.lastRunSummary).state
     })()
     // 候选 v3 模式：v2 NPC 数组不参与运行，置为空壳，避免形成第二份经营数据
-    return withCandidatePlatformPlaceholder(initial, isCandidateV3)
+    return withCandidatePlatformPlaceholder(initial, needsPlatformPlaceholder)
   })
 
   const [logs, setLogs] = useState<LogEntry[]>(() => {
@@ -1010,6 +1182,32 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const lastSaveErrorRef = useRef<string | null>(null)
   // 保存状态（暴露给 UI 展示）
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error' | 'paused'>('idle')
+  // 最近一次保存失败的玩家可读说明（Web Locks 不可用等必须明确告知）
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null)
+
+  /** v3 保存失败的玩家可读说明（不隐藏原因，不伪装成已保存） */
+  const describeV3SaveFailure = (result: V3SaveCommitResult): string => {
+    if (result.status === 'stale') {
+      return `另一个标签页已提交更新的存档，本页改动未写入（${result.error}）。刷新页面可获取最新进度。`
+    }
+    if (result.status === 'success') return ''
+    switch (result.reason) {
+      case 'locks_unavailable':
+        return '当前浏览器不支持 Web Locks，v3 存档未保存。请更换浏览器或关闭隐私模式后重试。'
+      case 'lock_held':
+        return '另一个标签页正在保存 v3 存档，本次保存未执行；稍后可手动重试。'
+      case 'not_authority':
+        return '当前世界不是 v3 权威世界，已拒绝写入 v3 存档。'
+      case 'authority_corrupted':
+      case 'authority_incompatible':
+      case 'authority_read_error':
+        return `v3 校验信息不可用，保存未执行：${result.error}`
+      case 'invalid_save':
+        return `v3 存档校验未通过，保存未执行：${result.error}`
+      default:
+        return `v3 保存失败（${result.step}）：${result.error}`
+    }
+  }
 
   /**
    * 记录一次待保存请求。
@@ -1027,14 +1225,14 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
    *  使用 ref 保存最新构建函数，避免 useCallback 闭包捕获旧状态。
    *  在 useEffect 和 retrySave 中均通过 ref 调用，确保总是读取最新状态。
    */
-  const snapshotBuilderRef = useRef<() => GameSave>(() => ({}) as GameSave)
-  snapshotBuilderRef.current = (): GameSave => {
-    return {
-      schemaVersion: SAVE_SCHEMA_VERSION,
+  const snapshotBuilderRef = useRef<() => GameSave | GameSaveV3>(
+    () => ({}) as GameSave,
+  )
+  snapshotBuilderRef.current = (): GameSave | GameSaveV3 => {
+    const shared = {
       gameVersion: GAME_VERSION,
       savedAt: Date.now(),
       runId,
-      state,
       logs,
       eventChain: {
         chainId: currentChain?.id ?? null,
@@ -1046,7 +1244,53 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       logIdSeed,
       eventIdSeed,
     }
+    if (isV3Runtime) {
+      // v3 存档：平台生态取 v3 权威来源（GameState 里只有空壳占位）
+      return {
+        ...shared,
+        schemaVersion: CANDIDATE_V3_SCHEMA_VERSION,
+        state: {
+          ...state,
+          platformEcosystem: platformEcosystemV3 ?? createEmptyPlatformEcosystemV3(),
+        },
+      } as GameSaveV3
+    }
+    return { ...shared, schemaVersion: SAVE_SCHEMA_VERSION, state }
   }
+
+  /**
+   * 执行一次 v3 保存（自动保存与手动重试共用）。
+   *
+   * 同一页面同一时刻只允许一次提交在途；真正的互斥与版本校验由
+   * `commitV3Save` 在同一把 Web Locks 内完成。
+   */
+  const runV3Commit = useCallback(
+    async (
+      identity: SaveRequestIdentity,
+      snapshot: GameSaveV3,
+    ): Promise<{ status: 'success' | 'error'; error?: string }> => {
+      if (v3SaveInFlightRef.current) {
+        return { status: 'error', error: '上一次 v3 保存尚未完成，本次已跳过' }
+      }
+      v3SaveInFlightRef.current = true
+      try {
+        const result = await commitV3Save(identity.worldId, snapshot, {
+          baseRevision: v3RevisionRef.current,
+          baseRunId: v3RunIdRef.current,
+          runId: identity.runId,
+        })
+        if (result.status === 'success') {
+          v3RevisionRef.current = result.revision
+          v3RunIdRef.current = snapshot.runId
+          return { status: 'success' }
+        }
+        return { status: 'error', error: describeV3SaveFailure(result) }
+      } finally {
+        v3SaveInFlightRef.current = false
+      }
+    },
+    [],
+  )
 
   // 提交后统一保存：在 React 状态提交后组装完整快照并写入
   // - 一次渲染提交只进行一次保存，同一动作的多个状态更新自然合并
@@ -1089,11 +1333,41 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     ) {
       return
     }
-    const result = writeWorldSave(request.worldId, snapshot)
+
+    // v3：同一把排他锁内提交；在途时保留待保存标记，提交结束后重跑本 effect
+    if (isV3Runtime) {
+      if (v3SaveInFlightRef.current) {
+        saveRequestedRef.current = request
+        return
+      }
+      void (async () => {
+        const result = await runV3Commit(request, snapshot as GameSaveV3)
+        if (result.status === 'success') {
+          saveFailCountRef.current = 0
+          lastSaveErrorRef.current = null
+          setSaveErrorMessage(null)
+          setSaveStatus('success')
+          return
+        }
+        saveFailCountRef.current++
+        lastSaveErrorRef.current = result.error ?? 'v3 保存失败'
+        setSaveErrorMessage(lastSaveErrorRef.current)
+        if (saveFailCountRef.current >= 3) {
+          setSaveStatus('paused')
+          saveRequestedRef.current = request
+        } else {
+          setSaveStatus('error')
+        }
+      })()
+      return
+    }
+
+    const result = writeWorldSave(request.worldId, snapshot as GameSave)
 
     if (result.status === 'error') {
       saveFailCountRef.current++
       lastSaveErrorRef.current = result.error
+      setSaveErrorMessage(result.error)
       if (saveFailCountRef.current >= 3) {
         setSaveStatus('paused')
         // 进入暂停状态后，恢复待保存标记（沿用原请求身份）
@@ -1104,6 +1378,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     } else {
       saveFailCountRef.current = 0
       lastSaveErrorRef.current = null
+      setSaveErrorMessage(null)
       setSaveStatus('success')
     }
   })
@@ -1113,7 +1388,10 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
    *  清零失败计数，解除暂停，使用当前最新状态立即同步保存。
    *  返回本次保存结果供 UI 展示。
    */
-  const retrySave = useCallback((): { status: 'success' | 'error'; error?: string } => {
+  const retrySave = useCallback((): MaybeAsync<{
+    status: 'success' | 'error'
+    error?: string
+  }> => {
     // P3-B1-B3c：候选 v3 运行链不写正式存档，手动重试同样拒绝
     if (isCandidateV3) {
       return { status: 'error', error: '候选运行链不写入正式存档' }
@@ -1135,17 +1413,164 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     ) {
       return { status: 'error', error: '当前世界会话已失效，已丢弃本次保存' }
     }
-    const result = writeWorldSave(identity.worldId, snapshot)
+
+    if (isV3Runtime) {
+      return (async () => {
+        const v3Result = await runV3Commit(identity, snapshot as GameSaveV3)
+        if (v3Result.status === 'error') {
+          saveFailCountRef.current = 1
+          lastSaveErrorRef.current = v3Result.error ?? 'v3 保存失败'
+          setSaveErrorMessage(lastSaveErrorRef.current)
+          setSaveStatus('error')
+          return v3Result
+        }
+        lastSaveErrorRef.current = null
+        setSaveErrorMessage(null)
+        setSaveStatus('success')
+        return { status: 'success' as const }
+      })()
+    }
+
+    const result = writeWorldSave(identity.worldId, snapshot as GameSave)
     if (result.status === 'error') {
       saveFailCountRef.current = 1
       lastSaveErrorRef.current = result.error
+      setSaveErrorMessage(result.error)
       setSaveStatus('error')
       return { status: 'error', error: result.error }
     }
     lastSaveErrorRef.current = null
+    setSaveErrorMessage(null)
     setSaveStatus('success')
     return { status: 'success' }
-  }, [])
+  }, [isCandidateV3, isV3Runtime, runV3Commit])
+
+
+  /** 新建 v3 世界：独立创建路径（不写任何 v2 主档 / 遗产 / 旧版登记） */
+  const createWorldV3 = useCallback(
+    async (
+      options: { worldName?: string } = {},
+    ): Promise<
+      | { status: 'created'; worldId: string; warnings: string[] }
+      | { status: 'blocked'; reason: string; error: string }
+    > => {
+      if (isCandidateV3) {
+        return { status: 'blocked', reason: 'not_eligible', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+      setWorldCreationRunning(true)
+      try {
+        const result = await createV3WorldRuntime(options)
+        if (result.status === 'created') refreshWorldBoot()
+        return result
+      } finally {
+        setWorldCreationRunning(false)
+      }
+    },
+    [refreshWorldBoot, isCandidateV3],
+  )
+
+  /**
+   * 升级一个旧世界为 v3。
+   *
+   * 先把待保存的 v2 改动落盘，再 commitV3 + 回读校验；
+   * 只有回读成功才刷新启动，此后该世界才启用 v3 日结与 v3 保存。
+   */
+  const upgradeWorld = useCallback(
+    async (
+      targetWorldId?: string,
+    ): Promise<
+      | { status: 'upgraded' | 'already_v3'; worldId: string; revision: number; warnings: string[] }
+      | { status: 'blocked'; worldId?: string; step?: string; reason: string; error: string }
+    > => {
+      const id = targetWorldId ?? worldId
+      if (isCandidateV3) {
+        return { status: 'blocked', reason: 'not_eligible', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+      if (!id) {
+        return { status: 'blocked', reason: 'no_world', error: '当前没有可升级的世界' }
+      }
+      if (saveStatus === 'error' || saveStatus === 'paused') {
+        const retried = await retrySave()
+        if (retried.status !== 'success') {
+          return {
+            status: 'blocked',
+            worldId: id,
+            reason: 'pending_save',
+            error: `当前世界存档尚未保存成功，已取消升级：${retried.error ?? '未知原因'}`,
+          }
+        }
+      }
+      const result = await upgradeWorldToV3(id)
+      if (result.status === 'blocked') return result
+      refreshWorldBoot()
+      return result
+    },
+    [worldId, isCandidateV3, saveStatus, retrySave, refreshWorldBoot],
+  )
+
+  /**
+   * 回退一个已升级世界到 v2 冻结备份。
+   *
+   * 调用方必须先取得玩家确认：回退会丢失该世界后续的 v3 进度。
+   */
+  const rollbackWorld = useCallback(
+    async (
+      targetWorldId?: string,
+    ): Promise<
+      | { status: 'restored'; lostDays: number | null; warnings: string[] }
+      | { status: 'blocked'; reason: string; error: string }
+    > => {
+      const id = targetWorldId ?? worldId
+      if (isCandidateV3) {
+        return { status: 'blocked', reason: 'not_eligible', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+      if (!id) {
+        return { status: 'blocked', reason: 'no_world', error: '当前没有可回退的世界' }
+      }
+      const result = await restoreV2Backup(id)
+      if (result.status !== 'restored') {
+        return { status: 'blocked', reason: 'restore_failed', error: result.error }
+      }
+      // 回退后该世界重新由旧版存档提供权威数据：恢复旧版当前世界指针
+      setCurrentWorld(id)
+      await setCurrentWorldV3(null)
+      refreshWorldBoot()
+      return { status: 'restored', lostDays: result.lostDays, warnings: result.warnings }
+    },
+    [worldId, isCandidateV3, refreshWorldBoot],
+  )
+
+  /**
+   * 切换当前世界。
+   *
+   * 旧版世界写旧版索引；已升级世界写 v3 索引的当前指针（同一把排他锁）。
+   * 切换前必须确保当前改动已落盘，失败则取消切换。
+   */
+  const switchWorld = useCallback(
+    async (
+      targetWorldId: string,
+    ): Promise<{ status: 'ok'; source: 'v3' | 'v2' } | { status: 'blocked'; error: string }> => {
+      if (isCandidateV3) {
+        return { status: 'blocked', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+      if (saveStatus === 'error' || saveStatus === 'paused') {
+        const retried = await retrySave()
+        if (retried.status !== 'success') {
+          return {
+            status: 'blocked',
+            error: `当前世界存档尚未保存成功，已取消切换：${retried.error ?? '未知原因'}`,
+          }
+        }
+      }
+      const selected = await selectRuntimeWorld(targetWorldId)
+      if (selected.status === 'blocked') {
+        return { status: 'blocked', error: selected.error }
+      }
+      refreshWorldBoot()
+      return { status: 'ok', source: selected.source }
+    },
+    [isCandidateV3, saveStatus, retrySave, refreshWorldBoot],
+  )
 
   // 启动解析变化时重建运行时身份：
   // - 首次挂载：身份与运行态已由 useState 初始化，不重复建立（兼容 StrictMode 二次 effect）；
@@ -1167,8 +1592,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       const save = bootInit.save
       logIdSeed = save.logIdSeed
       eventIdSeed = save.eventIdSeed
-      // 候选 v3 模式：存档里的 v2 平台生态不进入候选运行态
-      setState(withCandidatePlatformPlaceholder(save.state, isCandidateV3))
+      // 候选 v3 / 正式 v3：存档里的 v2 平台生态不进入运行态
+      setState(withCandidatePlatformPlaceholder(save.state, needsPlatformPlaceholder))
       setLogs(save.logs)
       setPendingEvent(save.pendingEvent)
       setEnding(bootInit.ending)
@@ -1177,6 +1602,19 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       setStepDepth(bootInit.chainState.depth)
       setRunId(save.runId)
       setLegacyProfile(bootInit.legacyProfile)
+      // v3 运行时：以启动解析到的提交版本 / runId 作为后续保存的校验基线
+      if (bootInit.runtimeMode === 'v3') {
+        v3RevisionRef.current = bootInit.v3Revision ?? 0
+        v3RunIdRef.current = bootInit.v3RunId ?? save.runId
+        setPlatformEcosystemV3(
+          bootInit.platformEcosystemV3 ?? createEmptyPlatformEcosystemV3(),
+        )
+      } else {
+        // 切回 v2 世界时不得沿用上一世界残留的 v3 生态
+        setPlatformEcosystemV3(
+          isCandidateV3 ? (candidateRuntimeRef.current?.ecosystem ?? null) : null,
+        )
+      }
       settleLockRef.current = false
       saveFailCountRef.current = 0
       lastSaveErrorRef.current = null
@@ -1200,7 +1638,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       logIdSeed = 1
       eventIdSeed = 1
       setStartSetup(undefined)
-      setState(withCandidatePlatformPlaceholder(opening.state, isCandidateV3))
+      setState(withCandidatePlatformPlaceholder(opening.state, needsPlatformPlaceholder))
       setLogs(createNewGameLogs(opening))
       setPendingEvent(createNewGamePendingEvent(opening))
       setEnding(null)
@@ -1208,6 +1646,16 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       setCurrentStepId(null)
       setStepDepth(0)
       setLegacyProfile(bootInit.legacyProfile)
+      // v3 新局：尚无进行中的存局，提交版本沿用权威记录，runId 为空
+      if (bootInit.runtimeMode === 'v3') {
+        v3RevisionRef.current = bootInit.v3Revision ?? 0
+        v3RunIdRef.current = null
+        setPlatformEcosystemV3(createEmptyPlatformEcosystemV3())
+      } else {
+        setPlatformEcosystemV3(
+          isCandidateV3 ? (candidateRuntimeRef.current?.ecosystem ?? null) : null,
+        )
+      }
       settleLockRef.current = false
       saveFailCountRef.current = 0
       lastSaveErrorRef.current = null
@@ -1256,75 +1704,26 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
    *
    *  会删除旧的本局存档，避免新局被旧存档覆盖。
    */
-  const restart = useCallback(
-    (setup?: StartSetup): { status: 'started' } | { status: 'save_error'; error: string } => {
-      // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
-      // 拒绝早于 guard、清请求、删除存档、消耗携带卡与生成新 runId。
-      if (isCandidateV3) {
-        return { status: 'save_error', error: CANDIDATE_LIFECYCLE_REJECT }
-      }
-
-      // W1-D3-B1：任何删除 / 写入 / 运行时状态变更之前先校验会话上下文
-      const guardError = guardDestructiveMutation(lifecycleEpoch)
-      if (guardError) {
-        return { status: 'save_error', error: guardError }
-      }
-
-      const nextSetup = setup ?? startSetup
-
-      // W1-D3-A：新人生必须绑定当前世界身份
-      if (!worldId) {
-        return {
-          status: 'save_error',
-          error: '当前没有可用的世界身份，无法开始新人生（W1-D3）',
-        }
-      }
-
-      // W1-D1 过渡门禁：非正常启动状态禁止触发旧存档删除与新局写入
-      if (
-        bootInit.bootStatus !== 'new_game' &&
-        bootInit.bootStatus !== 'restored'
-      ) {
-        return {
-          status: 'save_error',
-          error: '当前启动状态不允许开始新人生（W1-D1 过渡门禁）',
-        }
-      }
-
-      // 0. 作废旧会话待保存请求，并删除当前世界的旧人生存档
-      //    删除失败立即中止：不消耗携带卡、不更新任何运行态、不生成新 runId
-      saveRequestedRef.current = null
-      const delResult = deleteWorldSave(worldId)
-      if (delResult.status === 'error') {
-        return { status: 'save_error', error: `删除旧存档失败：${delResult.error}` }
-      }
-
-      // 1. 先计算新局初始状态（纯计算，不提交 React state）
-      const fresh = computeStartState(nextSetup, legacyProfile)
-      const { state: nextState, result: opening } = applyLegacyOpeningEffects(
-        fresh,
-        legacyProfile.lastRunSummary,
-      )
-
-      // 2. 确定是否需要消耗携带卡，并先持久化
-      const needConsume = legacyProfile.keptCardIds.length > 0
-      if (needConsume) {
-        const consumed = { ...legacyProfile, keptCardIds: [] }
-        const saveResult = writeWorldLegacy(worldId, consumed)
-        if (saveResult.status === 'error') {
-          // 写入失败：不提交新局，不改变 runId，不更新内存遗产档案
-          return { status: 'save_error', error: saveResult.error }
-        }
-        // 写入成功，更新内存遗产档案
-        setLegacyProfile(consumed)
-      }
+  /**
+   * 持久化成功后的新局运行态提交（v2 / v3 共用，纯同步）。
+   *
+   * 调用前必须已完成：旧存档清理、携带卡消耗、初始状态计算。
+   */
+  const commitNewRun = useCallback(
+    (
+      nextSetup: StartSetup | undefined,
+      nextState: GameState,
+      opening: ReturnType<typeof applyLegacyOpeningEffects>['result'],
+      consumed: LegacyProfile | null,
+    ): { status: 'started' } => {
+      if (consumed !== null) setLegacyProfile(consumed)
 
       // 3. 持久化成功（或无需消耗），提交新局状态
       logIdSeed = 1
       eventIdSeed = 1
       setStartSetup(nextSetup)
       setBootStatus('new_game')
-      setState(withCandidatePlatformPlaceholder(nextState, isCandidateV3))
+      setState(withCandidatePlatformPlaceholder(nextState, needsPlatformPlaceholder))
       setLogs([
         {
           id: logIdSeed++,
@@ -1379,7 +1778,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       const newRunId = createRunId()
       const newSessionId = createSessionId()
       const nextIdentity: SaveRequestIdentity = {
-        worldId,
+        worldId: worldId as string,
         sessionId: newSessionId,
         runId: newRunId,
       }
@@ -1387,6 +1786,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       currentIdentityRef.current = nextIdentity
       setSessionId(newSessionId)
       setRunId(newRunId)
+      // v3 新局：平台生态从空开始（旧局的 v3 生态不进入新局）
+      if (isV3Runtime) setPlatformEcosystemV3(createEmptyPlatformEcosystemV3())
       settleLockRef.current = false
 
       // 5. 启用自动保存并请求首次保存（请求携带新会话身份）
@@ -1401,15 +1802,115 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
 
       return { status: 'started' }
     },
+    [worldId, requestAutoSave, bumpLifecycleEpoch, isV3Runtime],
+  )
+
+  const restart = useCallback(
+    (
+      setup?: StartSetup,
+    ): MaybeAsync<{ status: 'started' } | { status: 'save_error'; error: string }> => {
+      // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
+      // 拒绝早于 guard、清请求、删除存档、消耗携带卡与生成新 runId。
+      if (isCandidateV3) {
+        return { status: 'save_error', error: CANDIDATE_LIFECYCLE_REJECT }
+      }
+
+      // W1-D3-B1：任何删除 / 写入 / 运行时状态变更之前先校验会话上下文
+      const guardError = guardDestructiveMutation(lifecycleEpoch)
+      if (guardError) {
+        return { status: 'save_error', error: guardError }
+      }
+
+      const nextSetup = setup ?? startSetup
+
+      // W1-D3-A：新人生必须绑定当前世界身份
+      if (!worldId) {
+        return {
+          status: 'save_error',
+          error: '当前没有可用的世界身份，无法开始新人生（W1-D3）',
+        }
+      }
+
+      // W1-D1 过渡门禁：非正常启动状态禁止触发旧存档删除与新局写入
+      if (
+        bootInit.bootStatus !== 'new_game' &&
+        bootInit.bootStatus !== 'restored'
+      ) {
+        return {
+          status: 'save_error',
+          error: '当前启动状态不允许开始新人生（W1-D1 过渡门禁）',
+        }
+      }
+
+      // 0. 作废旧会话待保存请求
+      saveRequestedRef.current = null
+
+      // 1. 先计算新局初始状态（纯计算，不提交 React state）
+      const fresh = computeStartState(nextSetup, legacyProfile)
+      const { state: nextState, result: opening } = applyLegacyOpeningEffects(
+        fresh,
+        legacyProfile.lastRunSummary,
+      )
+
+      const needConsume = legacyProfile.keptCardIds.length > 0
+
+      // 2a. v2：同步删除旧存档 + 消耗携带卡
+      if (!isV3Runtime) {
+        const delResult = deleteWorldSave(worldId)
+        if (delResult.status === 'error') {
+          return { status: 'save_error', error: `删除旧存档失败：${delResult.error}` }
+        }
+        let consumed: LegacyProfile | null = null
+        if (needConsume) {
+          const nextLegacy = { ...legacyProfile, keptCardIds: [] }
+          const saveResult = writeWorldLegacy(worldId, nextLegacy)
+          if (saveResult.status === 'error') {
+            // 写入失败：不提交新局，不改变 runId，不更新内存遗产档案
+            return { status: 'save_error', error: saveResult.error }
+          }
+          consumed = nextLegacy
+        }
+        return commitNewRun(nextSetup, nextState, opening, consumed)
+      }
+
+      // 2b. v3：携带卡写入 v3 独占遗产副本（不回写旧版遗产），
+      //     再把当前世界的旧存局清成「无进行中存局」；
+      //     任一失败都不提交新局运行态，旧存档仍可恢复。
+      return (async () => {
+        let consumed: LegacyProfile | null = null
+        if (needConsume) {
+          const nextLegacy = { ...legacyProfile, keptCardIds: [] }
+          const legacyWrite = await persistV3Legacy(worldId, nextLegacy)
+          if (!legacyWrite.ok) {
+            return { status: 'save_error' as const, error: legacyWrite.error }
+          }
+          consumed = nextLegacy
+        }
+        const cleared = await clearV3Save(worldId, v3RevisionRef.current)
+        if (cleared.status !== 'success') {
+          return {
+            status: 'save_error' as const,
+            error:
+              cleared.status === 'stale'
+                ? '另一个标签页已提交更新的存档，已拒绝重开；请刷新页面后重试'
+                : `清除旧存局失败：${cleared.error}`,
+          }
+        }
+        v3RevisionRef.current = cleared.revision
+        v3RunIdRef.current = null
+        return commitNewRun(nextSetup, nextState, opening, consumed)
+      })()
+    },
     [
       startSetup,
       legacyProfile,
       worldId,
-      requestAutoSave,
+      commitNewRun,
       guardDestructiveMutation,
       lifecycleEpoch,
-      bumpLifecycleEpoch,
       isCandidateV3,
+      isV3Runtime,
+      bootInit.bootStatus,
     ],
   )
 
@@ -1420,9 +1921,10 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
    *  不重置游戏内容——调用方应随后引导玩家完成正常的新局设置流程。
    *  用于 corrupted / incompatible / read_error / already_settled 等异常状态。
    */
-  const dismissSaveError = useCallback(():
+  const dismissSaveError = useCallback((): MaybeAsync<
     | { status: 'ok' }
-    | { status: 'error'; error: string } => {
+    | { status: 'error'; error: string }
+  > => {
     // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
     // 拒绝早于 guard、清请求、删除存档与 bootStatus 变更。
     if (isCandidateV3) {
@@ -1459,19 +1961,41 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     }
 
     saveRequestedRef.current = null
+    const finishDismiss = (): { status: 'ok' } => {
+      // 删除成功：切换为 new_game，重置 ID 种子
+      setBootStatus('new_game')
+      logIdSeed = 1
+      eventIdSeed = 1
+      // W1-D3-B1：错误恢复改变了运行阶段，旧闭包必须失效
+      bumpLifecycleEpoch()
+      return { status: 'ok' }
+    }
+    if (isV3Runtime) {
+      // v3：提交「无进行中存局」，再清理残留；失败保留原异常状态
+      return (async () => {
+        const cleared = await clearV3Save(worldId as string, v3RevisionRef.current)
+        if (cleared.status !== 'success') {
+          return { status: 'error' as const, error: cleared.error }
+        }
+        v3RevisionRef.current = cleared.revision
+        v3RunIdRef.current = null
+        return finishDismiss()
+      })()
+    }
     const delResult = deleteWorldSave(worldId)
     if (delResult.status === 'error') {
       // 删除失败：保留原异常状态和原始存档，不切换 bootStatus
       return { status: 'error', error: delResult.error }
     }
-    // 删除成功：切换为 new_game，重置 ID 种子
-    setBootStatus('new_game')
-    logIdSeed = 1
-    eventIdSeed = 1
-    // W1-D3-B1：错误恢复改变了运行阶段，旧闭包必须失效
-    bumpLifecycleEpoch()
-    return { status: 'ok' }
-  }, [worldId, guardDestructiveMutation, lifecycleEpoch, bumpLifecycleEpoch, isCandidateV3])
+    return finishDismiss()
+  }, [
+    worldId,
+    guardDestructiveMutation,
+    lifecycleEpoch,
+    bumpLifecycleEpoch,
+    isCandidateV3,
+    isV3Runtime,
+  ])
 
   /** 结算本局结局到遗产档案
    * 返回结算结果，供调用方决定是否推进界面。
@@ -1479,12 +2003,13 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   const settleEnding = useCallback(
     (
       carriedCardId: string | null,
-    ):
+    ): MaybeAsync<
       | { status: 'settled' }
       | { status: 'already_settled' }
       | { status: 'save_error'; error: string }
       | { status: 'no_ending' }
-      | { status: 'in_progress' } => {
+      | { status: 'in_progress' }
+    > => {
       // P3-B1-B3c：候选 v3 运行链不支持世界生命周期操作。
       // 拒绝早于结局判定、清请求、发放遗产与关闭自动保存。
       if (isCandidateV3) {
@@ -1533,51 +2058,81 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         state,
       )
 
-      if (result.status === 'already_settled') {
-        // 已经结算过：关闭弹窗，保持锁定（直到新局启动）
-        // 切换为 new_game 允许玩家进入下一局设置界面（收益不会重复发放，由 settleLegacy 幂等保证）
+      const commitSettlement = (profile: LegacyProfile) => {
+        // 写入成功：更新内存遗产档案，关闭弹窗，切换到 new_game 以便进入下一局设置
+        setLegacyProfile(profile)
         setEnding(null)
         setBootStatus('new_game')
-        // 清理当前世界的残留人生存档（删除失败不影响，靠 settledRunIds 兜底）
-        deleteWorldSave(worldId)
-        // 作废当前会话：结束后不接受该会话的任何存档请求
+      }
+      const finishSettledRun = (
+        status: 'settled' | 'already_settled',
+      ): { status: 'settled' } | { status: 'already_settled' } => {
+        // 作废当前会话并清除其待保存请求
         currentIdentityRef.current = null
         setSessionId(null)
         saveRequestedRef.current = null
         // W1-D3-B1：结算结束推进代次，旧 restart / dismissSaveError 闭包立即失效
         bumpLifecycleEpoch()
-        return { status: 'already_settled' }
+        return { status }
       }
 
-      // 首次结算：写入当前世界遗产
-      const saveResult = writeWorldLegacy(worldId, result.profile)
-      if (saveResult.status === 'error') {
-        // 写入失败：释放锁（允许重试），不更新内存，不关闭弹窗，不切换 bootStatus
-        // 自动保存保持关闭（结局状态不变，不需要保存）
-        settleLockRef.current = false
-        return { status: 'save_error', error: saveResult.error }
+      if (result.status === 'already_settled') {
+        // 已经结算过：关闭弹窗，保持锁定（直到新局启动）
+        // 切换为 new_game 允许玩家进入下一局设置界面（收益不会重复发放，由 settleLegacy 幂等保证）
+        setEnding(null)
+        setBootStatus('new_game')
+        // 清理当前世界的残留人生存档（失败不影响，靠 settledRunIds 兜底）
+        if (!isV3Runtime) {
+          deleteWorldSave(worldId)
+          return finishSettledRun('already_settled')
+        }
+        return (async () => {
+          const cleared = await clearV3Save(worldId, v3RevisionRef.current)
+          if (cleared.status === 'success') {
+            v3RevisionRef.current = cleared.revision
+            v3RunIdRef.current = null
+          }
+          return finishSettledRun('already_settled')
+        })()
       }
 
-      // 写入成功：更新内存遗产档案，关闭弹窗，切换到 new_game 以便进入下一局设置
-      setLegacyProfile(result.profile)
-      setEnding(null)
-      setBootStatus('new_game')
-
-      // 遗产结算成功后，删除当前世界本局存档
-      // 删除失败不回滚结算（已完成且已持久化），继续依靠 settledRunIds 防止重复结算
-      const delResult = deleteWorldSave(worldId)
-      if (delResult.status === 'error') {
-        console.warn('[settle] 当前世界存档删除失败，已通过 settledRunIds 防止重复结算:', delResult.error)
+      // v2：同步写入旧版遗产，然后删除本局存档
+      if (!isV3Runtime) {
+        const saveResult = writeWorldLegacy(worldId, result.profile)
+        if (saveResult.status === 'error') {
+          // 写入失败：释放锁（允许重试），不更新内存，不关闭弹窗，不切换 bootStatus
+          settleLockRef.current = false
+          return { status: 'save_error', error: saveResult.error }
+        }
+        commitSettlement(result.profile)
+        const delResult = deleteWorldSave(worldId)
+        if (delResult.status === 'error') {
+          console.warn('[settle] 当前世界存档删除失败，已通过 settledRunIds 防止重复结算:', delResult.error)
+        }
+        return finishSettledRun('settled')
       }
 
-      // 作废当前会话并清除其待保存请求
-      currentIdentityRef.current = null
-      setSessionId(null)
-      saveRequestedRef.current = null
-      // W1-D3-B1：结算结束推进代次，旧 restart / dismissSaveError 闭包立即失效
-      bumpLifecycleEpoch()
-
-      return { status: 'settled' }
+      // v3：先写 v3 独占遗产副本，再清除 v3 存局
+      // 清除失败不回滚结算（已完成且已持久化），继续依靠 settledRunIds 防止重复结算
+      return (async () => {
+        const v3LegacyWrite = await persistV3Legacy(worldId, result.profile)
+        if (!v3LegacyWrite.ok) {
+          settleLockRef.current = false
+          return { status: 'save_error' as const, error: v3LegacyWrite.error }
+        }
+        commitSettlement(result.profile)
+        const cleared = await clearV3Save(worldId, v3RevisionRef.current)
+        if (cleared.status === 'success') {
+          v3RevisionRef.current = cleared.revision
+          v3RunIdRef.current = null
+        } else {
+          console.warn(
+            '[settle] v3 存局清除失败，已通过 settledRunIds 防止重复结算:',
+            cleared.error,
+          )
+        }
+        return finishSettledRun('settled')
+      })()
     },
     [
       ending,
@@ -1588,6 +2143,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       requestIdentity,
       bumpLifecycleEpoch,
       isCandidateV3,
+      isV3Runtime,
     ],
   )
 
@@ -3336,18 +3892,18 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       )
       const platformStep: PlatformDailyStepResult = runPlatformDailyStep({
         runtime:
-          candidateRuntimeRef.current !== null && platformEcosystemV3 !== null
+          platformEcosystemV3 !== null && (isCandidateV3 || isV3Runtime)
             ? {
                 kind: 'candidate-v3',
                 ecosystem: platformEcosystemV3,
-                rng: candidateRuntimeRef.current.rng,
+                rng: candidateRuntimeRef.current?.rng,
                 activeTargetPerPlatform:
-                  candidateRuntimeRef.current.activeTargetPerPlatform,
+                  candidateRuntimeRef.current?.activeTargetPerPlatform,
                 interactionRetentionLimit:
-                  candidateRuntimeRef.current.interactionRetentionLimit,
+                  candidateRuntimeRef.current?.interactionRetentionLimit,
                 rumorRetentionLimit:
-                  candidateRuntimeRef.current.rumorRetentionLimit,
-                simulate: candidateRuntimeRef.current.simulate,
+                  candidateRuntimeRef.current?.rumorRetentionLimit,
+                simulate: candidateRuntimeRef.current?.simulate,
               }
             : { kind: 'v2', ecosystem: state.platformEcosystem },
         playerProject: activeWriterProject,
@@ -3932,11 +4488,20 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     runtimeSessionId: sessionId,
     // W1-D1 启动编排结果（供过渡/异常界面展示）
     worldBoot: 'worldBoot' in bootInit ? bootInit.worldBoot : null,
+    // 启动阻断的可读原因（v3 异常必须明确展示，不静默回落 v2）
+    bootError: 'error' in bootInit ? (bootInit.error ?? null) : null,
     // W1-D2 世界创建（受控 API，不改动启动门禁）
     worldCreationResult,
     worldCreationRunning,
     createWorld,
+    createWorldV3,
+    upgradeWorld,
+    rollbackWorld,
+    switchWorld,
     refreshWorldBoot,
+    // P3-B1-B4 第二批：运行时存档链（v2 / v3）与保存失败说明
+    persistenceMode: (isV3Runtime ? 'v3' : 'v2') as 'v2' | 'v3',
+    saveErrorMessage,
     // 自动保存状态
     saveStatus,
     retrySave,

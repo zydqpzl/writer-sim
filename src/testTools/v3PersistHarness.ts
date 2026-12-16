@@ -22,6 +22,9 @@ import {
 } from '../save/v3Authority'
 import type { V3CommitOptions } from '../save/v3Authority'
 import { worldSaveKeys, worldSaveKeysV3 } from '../save/saveKeys'
+import { commitV3Save, clearV3Save, readV3Legacy, readV3Save, writeV3Legacy } from '../save/v3SaveCommit'
+import type { GameSaveV3 } from '../save/saveTypesV3'
+import type { LegacyProfile } from '../data/legacy'
 
 let holdRelease: (() => void) | null = null
 
@@ -48,6 +51,21 @@ interface HarnessApi {
   hold: () => Promise<boolean>
   /** 测试用：释放 hold() 持有的锁 */
   release: () => void
+  /** 读取 v3 当前存局（含完整存档，便于测试构造结局等状态） */
+  loadSave: (worldId: string) => unknown
+  /** 提交一版 v3 存档（真实提交协议：锁内校验 worldId/runId/提交版本） */
+  commitSave: (
+    worldId: string,
+    save: GameSaveV3,
+    baseRevision: number,
+    baseRunId: string | null,
+  ) => unknown
+  /** 清档（提交「无进行中存局」） */
+  clearSave: (worldId: string, baseRevision: number) => unknown
+  /** 写入 v3 独占遗产 */
+  writeLegacy: (worldId: string, profile: LegacyProfile) => unknown
+  /** 读取 v3 独占遗产 */
+  legacy: (worldId: string) => unknown
 }
 
 const api: HarnessApi = {
@@ -136,6 +154,31 @@ const api: HarnessApi = {
   release: () => {
     holdRelease?.()
     holdRelease = null
+  },
+  loadSave: (worldId) => {
+    const result = readV3Save(worldId)
+    if (result.status !== 'ok') return result
+    return {
+      status: 'ok',
+      revision: result.revision,
+      runId: result.runId,
+      day: result.save.state.day,
+      endingId: result.save.endingId,
+      save: result.save,
+    }
+  },
+  commitSave: (worldId, save, baseRevision, baseRunId) =>
+    commitV3Save(worldId, save, {
+      baseRevision,
+      baseRunId,
+      runId: save.runId,
+    }),
+  clearSave: (worldId, baseRevision) => clearV3Save(worldId, baseRevision),
+  writeLegacy: (worldId, profile) => writeV3Legacy(worldId, profile),
+  legacy: (worldId) => {
+    const result = readV3Legacy(worldId)
+    if (result.status !== 'ok') return result
+    return { status: 'ok', checksum: result.checksum, profile: result.profile }
   },
 }
 
