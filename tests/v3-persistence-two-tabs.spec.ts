@@ -7,11 +7,18 @@ import { test, expect, type Page } from '@playwright/test'
  * - 标签页 A 加载**真实的旧版 App**（本批不接入 v3，正式 App 仍只运行 v2），
  *   由它执行真实的自动保存与刷新恢复；
  * - 标签页 B 加载 `/harness/v3-persist.html`，代表「新版」，只调用
- *   `v3Authority.commitV3` 完成 v3 持久化切换；
- * - 两个标签页在同一 BrowserContext 中共享 localStorage。
+ *   `v3Authority` 的持久化切换 / 世界入口 API；
+ * - 旧版的「结算 / 清除世界」由 `/harness/v2-old-ops.html` 执行：
+ *   该页面只调用正式 App 仍在使用的 v2 存档模块
+ *   （writeWorldLegacy + deleteWorldSave / purgeWorld），
+ *   因为旧版 UI 没有清除世界入口、结算又需要真实走到结局；
+ * - 所有标签页在同一 BrowserContext 中共享 localStorage。
  *
- * 断言目标：旧版标签页的自动保存与刷新恢复只会写自己的 v2 key，
- * 不会覆盖或删除 v3 主档、权威记录与冻结备份。
+ * 断言目标：
+ * 1. 旧版标签页的自动保存与刷新恢复只会写自己的 v2 key，
+ *    不会覆盖或删除 v3 主档、权威记录与冻结备份；
+ * 2. 升级后旧版结算 / 清除世界不会让世界从新版入口消失，
+ *    新版仍能发现、进入并读取 v3 独占遗产副本。
  */
 
 const WORLD_ID = 'world-e2e-v3'
@@ -23,13 +30,14 @@ const V3_TEMP = `freelancer-survival-world-${WORLD_ID}-save-v3.tmp`
 const V3_AUTHORITY = `freelancer-survival-world-${WORLD_ID}-save-v3-authority`
 const V3_FREEZE = `freelancer-survival-world-${WORLD_ID}-save-v2-freeze`
 const V3_FREEZE_META = `freelancer-survival-world-${WORLD_ID}-save-v2-freeze.meta`
+const V3_LEGACY = `freelancer-survival-world-${WORLD_ID}-legacy-v3`
 
 const V3_KEYS = [V3_SAVE, V3_TEMP, V3_AUTHORITY, V3_FREEZE, V3_FREEZE_META]
 
 /** 只在首次加载时播种「当前世界 + 主遗产」，避免刷新时覆盖已有存档 */
-async function seedWorld(page: Page): Promise<void> {
+async function seedWorld(page: Page, legacyPoints = 0): Promise<void> {
   await page.addInitScript(
-    ({ registryKey, legacyKey, worldId }) => {
+    ({ registryKey, legacyKey, worldId, points }) => {
       if (window.localStorage.getItem(registryKey) !== null) return
       window.localStorage.setItem(
         registryKey,
@@ -53,7 +61,7 @@ async function seedWorld(page: Page): Promise<void> {
         JSON.stringify({
           schemaVersion: 1,
           profile: {
-            totalLegacyPoints: 0,
+            totalLegacyPoints: points,
             unlockedEndingIds: [],
             unlockedIdentityIds: ['default'],
             keptCardIds: [],
@@ -65,7 +73,12 @@ async function seedWorld(page: Page): Promise<void> {
         }),
       )
     },
-    { registryKey: REGISTRY_KEY, legacyKey: V2_LEGACY, worldId: WORLD_ID },
+    {
+      registryKey: REGISTRY_KEY,
+      legacyKey: V2_LEGACY,
+      worldId: WORLD_ID,
+      points: legacyPoints,
+    },
   )
 }
 
@@ -180,4 +193,114 @@ test('真实旧版 App 标签页的自动保存与刷新不会覆盖或删除 v3
   expect(freeze.meta.sourceKey).toBe(V2_SAVE)
 
   await harness.close()
+})
+
+test('旧版结算与清除世界后，新版从正常世界入口仍可发现、进入并读取正确遗产', async ({
+  context,
+  page,
+}) => {
+  // ---- 1. 旧版 App 标签页：真实创建一局并产生 v2 存档 / 遗产 ----
+  await seedWorld(page, 77)
+  await page.goto('/')
+  await startCareer(page)
+
+  await expect
+    .poll(async () => (await raw(page, V2_SAVE)) !== null, {
+      timeout: 20000,
+      message: '等待旧版 App 写入 v2 世界存档',
+    })
+    .toBe(true)
+  const v2BeforeSwitch = (await raw(page, V2_SAVE)) as string
+  const runId = (JSON.parse(v2BeforeSwitch) as { runId: string }).runId
+  const v2LegacyAtMigration = (await raw(page, V2_LEGACY)) as string
+
+  // ---- 2. 新版标签页：完成 v3 升级（遗产复制成 v3 独占副本 + 登记 v3 索引） ----
+  const harness = await context.newPage()
+  await harness.goto('/harness/v3-persist.html')
+  await harness.waitForFunction(() => Boolean((window as any).__v3))
+  const commit = await harness.evaluate(
+    (worldId) => (window as any).__v3.commit(worldId, { origin: 'world-v2', now: 1000 }),
+    WORLD_ID,
+  )
+  expect(commit.status, JSON.stringify(commit)).toBe('success')
+  expect(await raw(harness, V3_LEGACY), 'v3 遗产副本应为升级时的 v2 遗产原始字节').toBe(
+    v2LegacyAtMigration,
+  )
+
+  // 关闭旧版 App 标签页，避免它继续自动保存，确保后面验证的是「刷新新版」而不是旧内存状态
+  await page.close()
+
+  // ---- 3. 旧版代码路径：结算（写 v2 遗产 5 点 + 删本局 v2 存档） ----
+  const oldOps = await context.newPage()
+  await oldOps.goto('/harness/v2-old-ops.html')
+  await oldOps.waitForFunction(() => Boolean((window as any).__v2ops))
+  const settle = await oldOps.evaluate(
+    (worldId) => (window as any).__v2ops.settle(worldId, 5),
+    WORLD_ID,
+  )
+  expect(settle.legacyResult.status).toBe('success')
+  expect(settle.saveResult.status).toBe('success')
+  expect(
+    await oldOps.evaluate((worldId) => (window as any).__v2ops.hasSave(worldId), WORLD_ID),
+  ).toBe(false)
+  const oldLegacy = await oldOps.evaluate(
+    (worldId) => (window as any).__v2ops.legacy(worldId),
+    WORLD_ID,
+  )
+  expect(oldLegacy.status).toBe('valid')
+  expect(oldLegacy.totalLegacyPoints, '旧版确实把 v2 遗产改成 5 点').toBe(5)
+
+  // ---- 4. 重新打开新版：世界可发现、可进入、读取 v3 遗产（不是旧版 5 点） ----
+  await harness.close()
+  const fresh = await context.newPage()
+  await fresh.goto('/harness/v3-persist.html')
+  await fresh.waitForFunction(() => Boolean((window as any).__v3))
+
+  const listed = await fresh.evaluate(() => (window as any).__v3.list())
+  const entry = listed.items.find((item: { worldId: string }) => item.worldId === WORLD_ID)
+  expect(entry, '新版世界入口应能发现该世界').toBeTruthy()
+  expect(entry.source).toBe('v3')
+
+  const loaded = await fresh.evaluate(
+    (worldId) => (window as any).__v3.loadWorld(worldId),
+    entry.worldId,
+  )
+  expect(loaded.status, JSON.stringify(loaded)).toBe('v3')
+  expect(loaded.runId).toBe(runId)
+  expect(loaded.legacyPoints).toBe(77)
+
+  // ---- 5. 旧版代码路径：清除世界（删 v2 存档 / 遗产 / 旧版索引条目） ----
+  const purge = await oldOps.evaluate(
+    (worldId) => (window as any).__v2ops.purge(worldId),
+    WORLD_ID,
+  )
+  expect(purge.ok, JSON.stringify(purge)).toBe(true)
+  const registryRaw = (await raw(oldOps, REGISTRY_KEY)) as string
+  expect(
+    (JSON.parse(registryRaw) as { worlds: Array<{ worldId: string }> }).worlds.some(
+      (item) => item.worldId === WORLD_ID,
+    ),
+    '旧版索引中已删除该世界',
+  ).toBe(false)
+
+  // ---- 6. 再次刷新新版：仍可发现、可进入、遗产仍是 v3 副本的 77 点 ----
+  await fresh.reload()
+  await fresh.waitForFunction(() => Boolean((window as any).__v3))
+  const listedAfterPurge = await fresh.evaluate(() => (window as any).__v3.list())
+  const entryAfterPurge = listedAfterPurge.items.find(
+    (item: { worldId: string }) => item.worldId === WORLD_ID,
+  )
+  expect(entryAfterPurge, '清除世界后新版入口仍应发现该世界').toBeTruthy()
+  expect(entryAfterPurge.source).toBe('v3')
+
+  const loadedAfterPurge = await fresh.evaluate(
+    (worldId) => (window as any).__v3.loadWorld(worldId),
+    entryAfterPurge.worldId,
+  )
+  expect(loadedAfterPurge.status, JSON.stringify(loadedAfterPurge)).toBe('v3')
+  expect(loadedAfterPurge.runId).toBe(runId)
+  expect(loadedAfterPurge.legacyPoints).toBe(77)
+
+  await fresh.close()
+  await oldOps.close()
 })

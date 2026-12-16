@@ -7,35 +7,65 @@
  * 关键设计
  * - 物理隔离：v3 使用 `worldSaveKeysV3` 的独立 key，与 v2 的
  *   `-save-v1` / `-save-v1.tmp` / `-legacy-v1` / `-legacy-v1.tmp` 零交集。
- *   旧版构建（自动保存 / 重开 / 结算 / 删档 / 世界切换）只会操作 v2 key，
+ *   旧版构建（自动保存 / 重开 / 结算 / 删档 / 世界切换 / 清除世界）只会操作 v2 key，
  *   因此不可能覆盖或删除 v3 数据。
  * - 冻结备份：首次持久化 v3 之前，把**实际来源 key 的原始字符串**原样冻结，
  *   并用 meta 记录来源 key / 来源类型 / 字节数 / 校验和。不做重新序列化，
  *   冻结后不再覆盖。
+ * - 重试冻结：首次冻结在 temp/primary 阶段失败后 v2 又推进时，首次冻结字节仍不可覆盖，
+ *   但把**当前（更新）的 v2 来源**写入 retryFreeze（可覆盖）作为新的迁移基线，
+ *   权威记录同时登记 freezeChecksum（首次）与 migrationSourceChecksum（本次迁移来源）。
+ *   这样 freeze_conflict 不再是死锁：既保留原始冻结字节，也不会静默迁移较早进度。
  * - 权威判定：authority 记录的写入成功是唯一的「v3 成为权威版本」标志。
  *   在它之前 v2 仍是权威；在它之后 `loadAuthoritativeSave` 只读 v3，
  *   即使 v3 损坏也**不会**静默回落到 v2。
- * - 显式回退：`restoreV2Backup` 用冻结原始字节恢复 v2 主档，
- *   并按固定顺序撤销 authority 与 v3 key，返回会丢失的 v3 进度。
+ * - 单一权威来源：升级时把 v2 遗产原始字节复制到 v3 独占副本（`-legacy-v3`），
+ *   并登记到 v3 世界索引（`freelancer-survival-worlds-v3`）。升级后：
+ *   存档只认 v3 主档，遗产只认 v3 副本，世界发现只认 v3 索引；
+ *   旧版标签页继续改自己的 v2 key 或清除世界，都不会让世界从新版入口消失。
+ * - 可验证并发提交：提交与回退都先写 claim（互斥令牌），在权威写入/撤销前
+ *   重读 claim 与权威原始字节（CAS）。落败方只清理自己的临时档与声明，
+ *   永不删除成功方的权威记录、主档、冻结备份。
+ * - 显式回退：`restoreV2Backup` 用冻结原始字节（有重试基线时优先用它）恢复 v2 主档，
+ *   撤销权威（提交点）成功后才清理 v3 主档/临时档；权威撤销失败返回 blocked，
+ *   v3 数据保持可读。撤销成功但清理失败时，可用同一入口做幂等「清理重试」。
  *
- * 本模块不修改任何 v2 行为，不读写世界索引，不创建/删除世界。
+ * 本模块不修改任何 v2 行为，不创建/删除世界。
  */
 
 import type { GameSave } from './saveTypes'
 import type { GameSaveV3 } from './saveTypesV3'
 import { CANDIDATE_V3_SCHEMA_VERSION } from './saveTypesV3'
-import { worldSaveKeys, worldSaveKeysV3, assertValidWorldId } from './saveKeys'
+import {
+  worldSaveKeys,
+  worldSaveKeysV3,
+  assertValidWorldId,
+  WORLD_INDEX_V3_KEY,
+  WORLD_INDEX_V3_TEMP_KEY,
+} from './saveKeys'
 import type { WorldSaveKeysV3 } from './saveKeys'
 import { deserializeSave } from './saveSerializer'
 import { validateGameSaveV3 } from './platformValidatorV3'
 import { migrateV2ToV3 } from './platformMigrationV3'
-import { deserializeWorldLegacy } from './worldLegacyStorage'
+import {
+  deserializeWorldLegacy,
+  loadWorldLegacy,
+} from './worldLegacyStorage'
+import { loadWorldSave } from './worldSaveStorage'
+import { loadWorldRegistry } from './worldStorage'
+import type { LegacyProfile } from '../data/legacy'
 
 /** 权威记录信封版本（与 GameSave 的 schemaVersion 无关） */
 export const V3_AUTHORITY_SCHEMA_VERSION = 1 as const
 
 /** 冻结备份来源信息的信封版本 */
 export const V2_FREEZE_META_SCHEMA_VERSION = 1 as const
+
+/** 提交声明（claim）信封版本 */
+export const V3_CLAIM_SCHEMA_VERSION = 1 as const
+
+/** v3 世界索引信封版本 */
+export const WORLD_INDEX_V3_SCHEMA_VERSION = 1 as const
 
 /** 唯一标志 v3 成为权威版本的提交步骤名 */
 export const V3_AUTHORITY_COMMIT_STEP = 'authority_write' as const
@@ -97,16 +127,23 @@ export interface V3AuthorityRecord {
   saveSchemaVersion: number
   saveBytes: number
   saveChecksum: string
-  /** 遗产仍使用 v2 key（v3 不改变 LegacyProfile） */
+  /** 迁移时的 v2 遗产来源（审计信息，不再作为权威来源） */
   legacyKey: string
   legacySource: 'primary' | 'temp' | 'none'
   legacyChecksum: string | null
-  /** 冻结备份 key 与校验信息 */
+  /** 升级后唯一的权威遗产副本 key 与校验和 */
+  legacyV3Key: string
+  legacyV3Checksum: string | null
+  /** 冻结备份 key 与校验信息（首次冻结，永久不可覆盖） */
   freezeKey: string
   freezeSourceKey: string
   freezeSource: 'primary' | 'temp'
   freezeBytes: number
   freezeChecksum: string
+  /** 本次迁移实际使用的 v2 来源字节校验和（重试冻结时可能晚于首次冻结） */
+  migrationSourceChecksum: string
+  /** 重试冻结基线的校验和；没有重试冻结时为 null */
+  retryFreezeChecksum: string | null
   migratedAt: number
   migrationId: string
 }
@@ -190,9 +227,11 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
     'saveKey',
     'saveChecksum',
     'legacyKey',
+    'legacyV3Key',
     'freezeKey',
     'freezeSourceKey',
     'freezeChecksum',
+    'migrationSourceChecksum',
     'migrationId',
   ] as const
   for (const field of requiredStrings) {
@@ -211,7 +250,8 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
   if (
     value.saveKey !== keys.primary ||
     value.freezeKey !== keys.freeze ||
-    value.legacyKey !== worldSaveKeys(worldId).legacy
+    value.legacyKey !== worldSaveKeys(worldId).legacy ||
+    value.legacyV3Key !== keys.legacy
   ) {
     return { status: 'corrupted', error: '权威记录的 key 指向与当前世界 key 不一致', raw: read.value }
   }
@@ -225,8 +265,10 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
   ) {
     return { status: 'corrupted', error: '权威记录 legacySource 非法', raw: read.value }
   }
-  if (value.legacyChecksum !== null && typeof value.legacyChecksum !== 'string') {
-    return { status: 'corrupted', error: '权威记录 legacyChecksum 非法', raw: read.value }
+  for (const field of ['legacyChecksum', 'legacyV3Checksum', 'retryFreezeChecksum'] as const) {
+    if (value[field] !== null && typeof value[field] !== 'string') {
+      return { status: 'corrupted', error: `权威记录 ${field} 非法`, raw: read.value }
+    }
   }
   if (value.saveSchemaVersion !== CANDIDATE_V3_SCHEMA_VERSION) {
     return {
@@ -244,38 +286,423 @@ export type V2FreezeReadResult =
   | { status: 'empty' }
   | { status: 'corrupted'; error: string }
 
+function readFreezePair(
+  worldId: string,
+  freezeKey: string,
+  metaKey: string,
+  label: string,
+): V2FreezeReadResult {
+  const freezeRaw = readRaw(freezeKey)
+  if (!freezeRaw.ok) return { status: 'corrupted', error: freezeRaw.error }
+  if (freezeRaw.value === null) return { status: 'empty' }
+
+  const metaRaw = readRaw(metaKey)
+  if (!metaRaw.ok) return { status: 'corrupted', error: metaRaw.error }
+  if (metaRaw.value === null) {
+    return { status: 'corrupted', error: `${label}存在但缺少来源信息（meta）` }
+  }
+  const parsed = parseEnvelope(metaRaw.value, `${label}来源信息`)
+  if (!parsed.ok) return { status: 'corrupted', error: parsed.error }
+  const value = parsed.value
+  if (value.schemaVersion !== V2_FREEZE_META_SCHEMA_VERSION) {
+    return { status: 'corrupted', error: `${label}来源信息版本 ${String(value.schemaVersion)} 不支持` }
+  }
+  if (value.worldId !== worldId) {
+    return { status: 'corrupted', error: `${label}来源信息的世界与请求世界不符` }
+  }
+  if (value.source !== 'primary' && value.source !== 'temp') {
+    return { status: 'corrupted', error: `${label}来源类型非法` }
+  }
+  if (value.origin !== 'w1c-migration' && value.origin !== 'world-v2') {
+    return { status: 'corrupted', error: `${label}来源分类非法` }
+  }
+  if (value.sourceChecksum !== rawChecksum(freezeRaw.value)) {
+    return { status: 'corrupted', error: `${label}字节与来源信息记录不一致` }
+  }
+  return { status: 'valid', meta: value as unknown as V2FreezeMeta, raw: freezeRaw.value }
+}
+
 /** 读取并校验冻结备份（原始字节 + meta）；不修改存储 */
 export function readV2Freeze(worldId: string): V2FreezeReadResult {
   assertValidWorldId(worldId)
   const keys = worldSaveKeysV3(worldId)
-  const freezeRaw = readRaw(keys.freeze)
-  if (!freezeRaw.ok) return { status: 'corrupted', error: freezeRaw.error }
-  if (freezeRaw.value === null) return { status: 'empty' }
+  return readFreezePair(worldId, keys.freeze, keys.freezeMeta, '冻结备份')
+}
 
-  const metaRaw = readRaw(keys.freezeMeta)
-  if (!metaRaw.ok) return { status: 'corrupted', error: metaRaw.error }
-  if (metaRaw.value === null) {
-    return { status: 'corrupted', error: '冻结备份存在但缺少来源信息（meta）' }
+/** 读取并校验重试冻结基线；没有重试过时返回 empty */
+export function readV2FreezeRetry(worldId: string): V2FreezeReadResult {
+  assertValidWorldId(worldId)
+  const keys = worldSaveKeysV3(worldId)
+  return readFreezePair(worldId, keys.retryFreeze, keys.retryFreezeMeta, '重试冻结备份')
+}
+
+/* ============================================================
+ * 提交声明（claim）：可验证的并发提交机制
+ * ============================================================ */
+
+interface V3ClaimRecord {
+  schemaVersion: typeof V3_CLAIM_SCHEMA_VERSION
+  worldId: string
+  nonce: string
+  at: number
+}
+
+function makeNonce(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function readClaimNonce(
+  keys: WorldSaveKeysV3,
+): { ok: true; nonce: string | null } | { ok: false; error: string } {
+  const raw = readRaw(keys.claim)
+  if (!raw.ok) return { ok: false, error: raw.error }
+  if (raw.value === null) return { ok: true, nonce: null }
+  try {
+    const parsed: unknown = JSON.parse(raw.value)
+    if (!isPlainObject(parsed) || typeof parsed.nonce !== 'string') {
+      return { ok: true, nonce: null }
+    }
+    return { ok: true, nonce: parsed.nonce }
+  } catch {
+    return { ok: true, nonce: null }
   }
-  const parsed = parseEnvelope(metaRaw.value, '冻结备份来源信息')
+}
+
+function acquireClaim(
+  keys: WorldSaveKeysV3,
+  worldId: string,
+  now: number,
+): { ok: true; nonce: string } | { ok: false; error: string } {
+  const nonce = makeNonce()
+  const record: V3ClaimRecord = {
+    schemaVersion: V3_CLAIM_SCHEMA_VERSION,
+    worldId,
+    nonce,
+    at: now,
+  }
+  const writeErr = writeRaw(keys.claim, JSON.stringify(record))
+  if (writeErr) return { ok: false, error: writeErr }
+  const read = readClaimNonce(keys)
+  if (!read.ok) return { ok: false, error: read.error }
+  if (read.nonce !== nonce) {
+    return { ok: false, error: '提交声明被并发写入接管，本次提交/回退放弃' }
+  }
+  return { ok: true, nonce }
+}
+
+function isClaimOwned(keys: WorldSaveKeysV3, nonce: string): boolean {
+  const read = readClaimNonce(keys)
+  return read.ok && read.nonce === nonce
+}
+
+/** 只删除属于自己的声明；声明已被接管时保持原样 */
+function releaseClaim(keys: WorldSaveKeysV3, nonce: string): string | null {
+  if (!isClaimOwned(keys, nonce)) return null
+  return removeKey(keys.claim)
+}
+
+/* ============================================================
+ * v3 世界索引（升级后世界发现的唯一权威来源）
+ * ============================================================ */
+
+export interface WorldIndexV3Entry {
+  worldId: string
+  name: string
+  createdAt: number
+  /** 升级为 v3 权威的时间 */
+  upgradedAt: number
+}
+
+export interface WorldIndexV3 {
+  schemaVersion: typeof WORLD_INDEX_V3_SCHEMA_VERSION
+  worlds: WorldIndexV3Entry[]
+}
+
+export type WorldIndexV3ReadResult =
+  | { status: 'valid'; index: WorldIndexV3; raw: string }
+  | { status: 'empty' }
+  | { status: 'corrupted'; error: string }
+
+/** 读取 v3 世界索引；不修改存储 */
+export function readWorldIndexV3(): WorldIndexV3ReadResult {
+  const read = readRaw(WORLD_INDEX_V3_KEY)
+  if (!read.ok) return { status: 'corrupted', error: read.error }
+  if (read.value === null) return { status: 'empty' }
+
+  const parsed = parseEnvelope(read.value, 'v3 世界索引')
   if (!parsed.ok) return { status: 'corrupted', error: parsed.error }
   const value = parsed.value
-  if (value.schemaVersion !== V2_FREEZE_META_SCHEMA_VERSION) {
-    return { status: 'corrupted', error: `冻结来源信息版本 ${String(value.schemaVersion)} 不支持` }
+  if (value.schemaVersion !== WORLD_INDEX_V3_SCHEMA_VERSION) {
+    return { status: 'corrupted', error: `v3 世界索引版本 ${String(value.schemaVersion)} 不被支持` }
   }
-  if (value.worldId !== worldId) {
-    return { status: 'corrupted', error: '冻结来源信息的世界与请求世界不符' }
+  if (!Array.isArray(value.worlds)) {
+    return { status: 'corrupted', error: 'v3 世界索引 worlds 必须是数组' }
   }
-  if (value.source !== 'primary' && value.source !== 'temp') {
-    return { status: 'corrupted', error: '冻结来源类型非法' }
+  const seen = new Set<string>()
+  for (let i = 0; i < value.worlds.length; i++) {
+    const entry = value.worlds[i]
+    if (!isPlainObject(entry) || typeof entry.worldId !== 'string') {
+      return { status: 'corrupted', error: `v3 世界索引 worlds[${i}] 结构非法` }
+    }
+    try {
+      assertValidWorldId(entry.worldId)
+    } catch (e) {
+      return {
+        status: 'corrupted',
+        error: `v3 世界索引 worlds[${i}]: ${e instanceof Error ? e.message : String(e)}`,
+      }
+    }
+    if (seen.has(entry.worldId)) {
+      return { status: 'corrupted', error: `v3 世界索引 worldId 重复: ${entry.worldId}` }
+    }
+    seen.add(entry.worldId)
+    if (
+      typeof entry.name !== 'string' ||
+      !isFiniteNumber(entry.createdAt) ||
+      !isFiniteNumber(entry.upgradedAt)
+    ) {
+      return { status: 'corrupted', error: `v3 世界索引 worlds[${i}] 字段类型非法` }
+    }
   }
-  if (value.origin !== 'w1c-migration' && value.origin !== 'world-v2') {
-    return { status: 'corrupted', error: '冻结来源分类非法' }
+  return { status: 'valid', index: value as unknown as WorldIndexV3, raw: read.value }
+}
+
+/**
+ * 把世界登记到 v3 索引（幂等）。
+ *
+ * - 已登记：不覆盖 upgradedAt，不产生写入；
+ * - 未登记：名称/创建时间优先取旧版索引中的同世界条目（若有），否则用 worldId 与当前时间；
+ * - 返回 null 表示成功，返回字符串表示失败原因。
+ */
+export function registerWorldInIndexV3(worldId: string, now: number): string | null {
+  assertValidWorldId(worldId)
+  const existing = readWorldIndexV3()
+  if (existing.status === 'corrupted') {
+    return `v3 世界索引损坏，拒绝写入: ${existing.error}`
   }
-  if (value.sourceChecksum !== rawChecksum(freezeRaw.value)) {
-    return { status: 'corrupted', error: '冻结备份字节与来源信息记录不一致' }
+  const index: WorldIndexV3 =
+    existing.status === 'valid'
+      ? existing.index
+      : { schemaVersion: WORLD_INDEX_V3_SCHEMA_VERSION, worlds: [] }
+  if (index.worlds.some((entry) => entry.worldId === worldId)) return null
+
+  let name = worldId
+  let createdAt = now
+  const v1 = loadWorldRegistry()
+  if (v1.status === 'valid') {
+    const meta = v1.data.worlds.find((item) => item.worldId === worldId)
+    if (meta) {
+      name = meta.name
+      createdAt = meta.createdAt
+    }
   }
-  return { status: 'valid', meta: value as unknown as V2FreezeMeta, raw: freezeRaw.value }
+
+  const next: WorldIndexV3 = {
+    schemaVersion: WORLD_INDEX_V3_SCHEMA_VERSION,
+    worlds: [...index.worlds, { worldId, name, createdAt, upgradedAt: now }],
+  }
+  const write = writeRawTwoStep(
+    WORLD_INDEX_V3_KEY,
+    WORLD_INDEX_V3_TEMP_KEY,
+    JSON.stringify(next),
+  )
+  if (!write.ok) return `v3 世界索引写入失败（${write.stage}）: ${write.error}`
+  const readBack = readWorldIndexV3()
+  if (readBack.status !== 'valid') {
+    return 'v3 世界索引回读校验失败'
+  }
+  return null
+}
+
+/* ============================================================
+ * 世界发现与进入（正常世界入口，不按已知 worldId 直读主档）
+ * ============================================================ */
+
+export interface AuthoritativeWorldEntry {
+  worldId: string
+  name: string
+  /** v3 = 已升级；v2 = 仍由旧版存档提供；blocked = 数据异常 */
+  source: 'v3' | 'v2' | 'blocked'
+  reason?: string
+}
+
+export type ListAuthoritativeWorldsResult = {
+  status: 'ok'
+  items: AuthoritativeWorldEntry[]
+  warnings: string[]
+}
+
+/**
+ * 列出所有可发现的世界（升级后以 v3 索引为准，旧版索引只补未升级的世界）。
+ *
+ * 旧版标签页清除世界只会删掉旧版索引条目，v3 索引条目仍在，
+ * 因此已升级的世界不会从新版入口消失。
+ */
+export function listAuthoritativeWorlds(): ListAuthoritativeWorldsResult {
+  const warnings: string[] = []
+  const items: AuthoritativeWorldEntry[] = []
+  const seen = new Set<string>()
+
+  const index = readWorldIndexV3()
+  if (index.status === 'corrupted') {
+    warnings.push(`v3 世界索引损坏，已跳过：${index.error}`)
+  } else if (index.status === 'valid') {
+    for (const entry of index.index.worlds) {
+      if (seen.has(entry.worldId)) continue
+      seen.add(entry.worldId)
+      const authority = readV3Authority(entry.worldId)
+      if (authority.status === 'valid') {
+        items.push({ worldId: entry.worldId, name: entry.name, source: 'v3' })
+      } else if (authority.status === 'empty') {
+        // 权威已撤销（显式回退）→ 回到 v2 权威
+        items.push({ worldId: entry.worldId, name: entry.name, source: 'v2' })
+      } else {
+        items.push({
+          worldId: entry.worldId,
+          name: entry.name,
+          source: 'blocked',
+          reason: `authority_${authority.status}`,
+        })
+      }
+    }
+  }
+
+  const v1 = loadWorldRegistry()
+  if (v1.status === 'valid') {
+    for (const meta of v1.data.worlds) {
+      if (meta.deletedAt !== null || seen.has(meta.worldId)) continue
+      seen.add(meta.worldId)
+      items.push({ worldId: meta.worldId, name: meta.name, source: 'v2' })
+    }
+  } else if (v1.status !== 'empty') {
+    warnings.push(`旧版世界索引不可用：${v1.error}`)
+  }
+
+  return { status: 'ok', items, warnings }
+}
+
+export type AuthoritativeWorldLoadResult =
+  | {
+      status: 'v3'
+      worldId: string
+      save: GameSaveV3
+      raw: string
+      legacy: LegacyProfile | null
+      authority: V3AuthorityRecord
+    }
+  | { status: 'v2'; worldId: string; save: GameSave; legacy: LegacyProfile | null }
+  | { status: 'blocked'; worldId: string; reason: string; error: string }
+
+/**
+ * 从正常世界入口读取一个世界（存档 + 遗产）。
+ *
+ * - 有权威记录 → 存档只读 v3 主档，遗产只读 v3 独占副本；
+ * - 无权威记录 → 走 v2（旧版存档 / 旧版遗产）；
+ * - 任何异常 → blocked，不静默回落。
+ */
+export function loadAuthoritativeWorld(worldId: string): AuthoritativeWorldLoadResult {
+  assertValidWorldId(worldId)
+  const authority = readV3Authority(worldId)
+
+  if (authority.status === 'empty') {
+    const v2 = loadWorldSave(worldId)
+    if (v2.status !== 'valid') {
+      return {
+        status: 'blocked',
+        worldId,
+        reason: `v2_${v2.status}`,
+        error:
+          v2.status === 'empty'
+            ? '该世界没有可读取的 v2 存档'
+            : v2.error,
+      }
+    }
+    const legacy = loadWorldLegacy(worldId)
+    return {
+      status: 'v2',
+      worldId,
+      save: v2.data,
+      legacy: legacy.status === 'valid' ? legacy.profile : null,
+    }
+  }
+  if (authority.status !== 'valid') {
+    return {
+      status: 'blocked',
+      worldId,
+      reason: `authority_${authority.status}`,
+      error: authority.error,
+    }
+  }
+
+  const loaded = loadAuthoritativeSave(worldId)
+  if (loaded.status !== 'v3') {
+    return {
+      status: 'blocked',
+      worldId,
+      reason: loaded.status === 'no_authority' ? 'no_authority' : loaded.reason,
+      error:
+        loaded.status === 'no_authority'
+          ? '权威记录在此次读取期间被撤销'
+          : loaded.error,
+    }
+  }
+
+  const keys = worldSaveKeysV3(worldId)
+  const legacyRaw = readRaw(keys.legacy)
+  if (!legacyRaw.ok) {
+    return { status: 'blocked', worldId, reason: 'legacy_read_error', error: legacyRaw.error }
+  }
+  if (authority.record.legacyV3Checksum === null) {
+    if (legacyRaw.value !== null) {
+      return {
+        status: 'blocked',
+        worldId,
+        reason: 'legacy_unregistered',
+        error: '权威记录未登记遗产，但存在 v3 遗产副本；拒绝把未登记内容当作权威',
+      }
+    }
+    return {
+      status: 'v3',
+      worldId,
+      save: loaded.save,
+      raw: loaded.raw,
+      legacy: null,
+      authority: authority.record,
+    }
+  }
+  if (legacyRaw.value === null) {
+    return {
+      status: 'blocked',
+      worldId,
+      reason: 'legacy_missing',
+      error: '权威记录已登记遗产，但 v3 遗产副本缺失；禁止回落到旧版遗产',
+    }
+  }
+  if (rawChecksum(legacyRaw.value) !== authority.record.legacyV3Checksum) {
+    return {
+      status: 'blocked',
+      worldId,
+      reason: 'legacy_checksum_mismatch',
+      error: 'v3 遗产副本字节与权威记录不一致；禁止回落到旧版遗产',
+    }
+  }
+  const legacy = deserializeWorldLegacy(legacyRaw.value)
+  if (legacy.status !== 'valid') {
+    return {
+      status: 'blocked',
+      worldId,
+      reason: 'legacy_corrupted',
+      error: `v3 遗产副本不可用: ${legacy.status}`,
+    }
+  }
+  return {
+    status: 'v3',
+    worldId,
+    save: loaded.save,
+    raw: loaded.raw,
+    legacy: legacy.profile,
+    authority: authority.record,
+  }
 }
 
 /* ============================================================
@@ -394,7 +821,10 @@ export type V3CommitStep =
   | 'validation'
   | 'freeze'
   | 'temp_write'
+  | 'claim'
   | 'primary_write'
+  | 'legacy_copy'
+  | 'index_register'
   | 'authority_write'
   | 'cleanup'
 
@@ -547,6 +977,68 @@ function writeRawTwoStep(
   return { ok: true }
 }
 
+/** 构造冻结来源信息（首次冻结与重试基线共用同一信封） */
+function buildFreezeMeta(
+  worldId: string,
+  sourceKey: string,
+  source: 'primary' | 'temp',
+  sourceSchemaVersion: number,
+  raw: string,
+  now: number,
+  origin: 'w1c-migration' | 'world-v2',
+): V2FreezeMeta {
+  return {
+    schemaVersion: V2_FREEZE_META_SCHEMA_VERSION,
+    worldId,
+    sourceKey,
+    source,
+    sourceSchemaVersion,
+    sourceBytes: raw.length,
+    sourceChecksum: rawChecksum(raw),
+    frozenAt: now,
+    origin,
+  }
+}
+
+/** 探测旧版遗产来源并复制到 v3 独占副本；返回登记信息 */
+function copyLegacyToV3(
+  worldId: string,
+  keys: WorldSaveKeysV3,
+): { ok: true; source: 'primary' | 'temp' | 'none'; checksum: string | null } | { ok: false; error: string } {
+  const v2Keys = worldSaveKeys(worldId)
+  let raw: string | null = null
+  let source: 'primary' | 'temp' | 'none' = 'none'
+
+  const primary = readRaw(v2Keys.legacy)
+  if (!primary.ok) return { ok: false, error: primary.error }
+  if (primary.value !== null && deserializeWorldLegacy(primary.value).status === 'valid') {
+    raw = primary.value
+    source = 'primary'
+  } else {
+    const temp = readRaw(v2Keys.legacyTemp)
+    if (!temp.ok) return { ok: false, error: temp.error }
+    if (temp.value !== null && deserializeWorldLegacy(temp.value).status === 'valid') {
+      raw = temp.value
+      source = 'temp'
+    }
+  }
+
+  if (raw === null) return { ok: true, source: 'none', checksum: null }
+
+  const write = writeRawTwoStep(keys.legacy, keys.legacyTemp, raw)
+  if (!write.ok) {
+    return { ok: false, error: `v3 遗产副本写入失败（${write.stage}）: ${write.error}` }
+  }
+  const readBack = readRaw(keys.legacy)
+  if (!readBack.ok || readBack.value !== raw) {
+    return { ok: false, error: 'v3 遗产副本回读不一致' }
+  }
+  if (deserializeWorldLegacy(raw).status !== 'valid') {
+    return { ok: false, error: 'v3 遗产副本校验失败' }
+  }
+  return { ok: true, source, checksum: rawChecksum(raw) }
+}
+
 /**
  * 首次把指定世界的 v2 存档切换为 v3 权威版本。
  *
@@ -554,11 +1046,18 @@ function writeRawTwoStep(
  *  1. authority_check：已有权威记录 → already_v3，绝不重写冻结备份；
  *  2. source_probe：只读探测 v2 主/临时档；
  *  3. migration + validation：内存 v2→v3 并完整校验，失败不写任何 key；
- *  4. freeze：冻结来源原始字节与来源信息；字节与已冻结不一致 → blocked，不覆盖；
+ *  4. freeze：冻结来源原始字节与来源信息；首次冻结永不覆盖。
+ *     若首次冻结与当前来源不一致（上次失败后 v2 又推进），
+ *     把当前来源写入 retryFreeze 作为迁移基线，而不是返回无解的 freeze_conflict；
  *  5. temp_write：v3 临时档写入 + 回读 + 校验；
- *  6. primary_write：v3 主档写入 + 回读；失败时权威仍属 v2；
- *  7. authority_write：写入权威记录 = **v3 成为权威版本的唯一标志**；
- *  8. cleanup：删除 v3 临时档（失败只产生警告，不回滚权威）。
+ *  6. claim：写入本次提交声明（并发互斥令牌）；
+ *  7. primary_write：v3 主档写入 + 回读；失败时权威仍属 v2；
+ *  8. legacy_copy：旧版遗产原始字节复制到 v3 独占副本（升级后唯一权威遗产来源）；
+ *  9. index_register：登记到 v3 世界索引（幂等）；
+ * 10. authority_write：重读 claim 与权威记录后写入权威记录
+ *     = **v3 成为权威版本的唯一标志**；落败方返回 blocked/concurrent_conflict，
+ *     不删除成功方的任何数据；
+ * 11. cleanup：删除 v3 临时档与自己的声明（失败只产生警告，不回滚权威）。
  */
 export function commitV3(
   worldId: string,
@@ -570,31 +1069,41 @@ export function commitV3(
   const now = options.now ?? Date.now()
   const origin = options.origin ?? 'world-v2'
 
+  let claimNonce: string | null = null
+  const releaseOwnClaim = (): void => {
+    if (claimNonce === null) return
+    const err = releaseClaim(keys, claimNonce)
+    if (err) warnings.push(`提交声明清理失败：${err}`)
+    claimNonce = null
+  }
+  const failWith = (
+    status: 'blocked' | 'error',
+    step: V3CommitStep,
+    reason: string,
+    error: string,
+    removeTemp = false,
+  ): V3CommitResult => {
+    if (removeTemp) {
+      const tempErr = removeKey(keys.temp)
+      if (tempErr) warnings.push(`v3 临时档清理失败：${tempErr}`)
+    }
+    releaseOwnClaim()
+    return { status, step, reason, error, warnings }
+  }
+
   // 1. 已有权威 → 幂等返回
   const existing = readV3Authority(worldId)
   if (existing.status === 'valid') {
     return { status: 'already_v3', step: 'authority_check', authority: existing.record, warnings }
   }
   if (existing.status !== 'empty') {
-    return {
-      status: 'blocked',
-      step: 'authority_check',
-      reason: `authority_${existing.status}`,
-      error: existing.error,
-      warnings,
-    }
+    return failWith('blocked', 'authority_check', `authority_${existing.status}`, existing.error)
   }
 
   // 2. 只读探测 v2 来源
   const source = probeV2Source(worldId)
   if (!source.ok) {
-    return {
-      status: 'blocked',
-      step: 'source_probe',
-      reason: source.reason,
-      error: source.error,
-      warnings,
-    }
+    return failWith('blocked', 'source_probe', source.reason, source.error)
   }
 
   // 3. 内存迁移 + 完整校验（失败不写任何 key）
@@ -604,13 +1113,12 @@ export function commitV3(
       .slice(0, 3)
       .map((error) => `${error.path}: ${error.message}`)
       .join('; ')
-    return {
-      status: 'blocked',
-      step: 'migration',
-      reason: 'migration_failed',
-      error: `v2→v3 迁移失败 (${migrated.errors.length} 个错误): ${msg}`,
-      warnings,
-    }
+    return failWith(
+      'blocked',
+      'migration',
+      'migration_failed',
+      `v2→v3 迁移失败 (${migrated.errors.length} 个错误): ${msg}`,
+    )
   }
   const validation = (options.validateV3 ?? validateGameSaveV3)(migrated.save)
   if (!validation.valid) {
@@ -618,216 +1126,198 @@ export function commitV3(
       .slice(0, 3)
       .map((error) => `${error.path}: ${error.message}`)
       .join('; ')
-    return {
-      status: 'blocked',
-      step: 'validation',
-      reason: 'validation_failed',
-      error: `v3 校验失败 (${validation.errors.length} 个错误): ${msg}`,
-      warnings,
-    }
+    return failWith(
+      'blocked',
+      'validation',
+      'validation_failed',
+      `v3 校验失败 (${validation.errors.length} 个错误): ${msg}`,
+    )
   }
   const v3Raw = JSON.stringify(migrated.save)
   const v3Checksum = rawChecksum(v3Raw)
+  const sourceChecksum = rawChecksum(source.raw)
 
-  // 4. 冻结来源原始字节与来源信息（同一世界只冻结一次）
+  // 4. 冻结：首次冻结不可覆盖；来源推进时写重试基线
   const freezeExisting = readRaw(keys.freeze)
   if (!freezeExisting.ok) {
-    return {
-      status: 'error',
-      step: 'freeze',
-      reason: 'freeze_read_error',
-      error: freezeExisting.error,
-      warnings,
-    }
+    return failWith('error', 'freeze', 'freeze_read_error', freezeExisting.error)
   }
-  if (freezeExisting.value !== null) {
-    if (rawChecksum(freezeExisting.value) !== rawChecksum(source.raw)) {
-      return {
-        status: 'blocked',
-        step: 'freeze',
-        reason: 'freeze_conflict',
-        error:
-          '该世界已存在冻结备份且与当前来源字节不一致；冻结备份受保护，不会被覆盖',
-        warnings,
-      }
-    }
-    const existingMeta = readV2Freeze(worldId)
-    if (existingMeta.status !== 'valid') {
-      const metaWrite = writeRawTwoStep(keys.freezeMeta, keys.freezeMetaTemp, JSON.stringify({
-        schemaVersion: V2_FREEZE_META_SCHEMA_VERSION,
-        worldId,
-        sourceKey: source.sourceKey,
-        source: source.source,
-        sourceSchemaVersion: source.schemaVersion,
-        sourceBytes: source.raw.length,
-        sourceChecksum: rawChecksum(source.raw),
-        frozenAt: now,
-        origin,
-      } satisfies V2FreezeMeta))
-      if (!metaWrite.ok) {
-        return {
-          status: 'error',
-          step: 'freeze',
-          reason: `freeze_meta_${metaWrite.stage}`,
-          error: metaWrite.error,
-          warnings,
-        }
-      }
-    }
-  } else {
+  let retryFreezeChecksum: string | null = null
+  if (freezeExisting.value === null) {
     const freezeWrite = writeRawTwoStep(keys.freeze, keys.freezeTemp, source.raw)
     if (!freezeWrite.ok) {
       if (freezeWrite.stage === 'primary_readback') {
         // 主档回读不一致说明冻结内容不可信，清掉以便下次重试；绝不覆盖已冻结内容
         removeKey(keys.freeze)
       }
-      return {
-        status: 'error',
-        step: 'freeze',
-        reason: `freeze_${freezeWrite.stage}`,
-        error: freezeWrite.error,
-        warnings,
-      }
+      return failWith('error', 'freeze', `freeze_${freezeWrite.stage}`, freezeWrite.error)
     }
     const metaWrite = writeRawTwoStep(
       keys.freezeMeta,
       keys.freezeMetaTemp,
-      JSON.stringify({
-        schemaVersion: V2_FREEZE_META_SCHEMA_VERSION,
-        worldId,
-        sourceKey: source.sourceKey,
-        source: source.source,
-        sourceSchemaVersion: source.schemaVersion,
-        sourceBytes: source.raw.length,
-        sourceChecksum: rawChecksum(source.raw),
-        frozenAt: now,
-        origin,
-      } satisfies V2FreezeMeta),
+      JSON.stringify(
+        buildFreezeMeta(worldId, source.sourceKey, source.source, source.schemaVersion, source.raw, now, origin),
+      ),
     )
     if (!metaWrite.ok) {
-      return {
-        status: 'error',
-        step: 'freeze',
-        reason: `freeze_meta_${metaWrite.stage}`,
-        error: metaWrite.error,
-        warnings,
+      return failWith('error', 'freeze', `freeze_meta_${metaWrite.stage}`, metaWrite.error)
+    }
+  } else {
+    // 首次冻结已存在：字节不同 → 不覆盖首次冻结，改写 retryFreeze（允许覆盖）
+    const frozenChecksum = rawChecksum(freezeExisting.value)
+    const retryExisting = readRaw(keys.retryFreeze)
+    if (!retryExisting.ok) {
+      return failWith('error', 'freeze', 'retry_freeze_read_error', retryExisting.error)
+    }
+    const retryNeedsUpdate =
+      frozenChecksum !== sourceChecksum ||
+      (retryExisting.value !== null && rawChecksum(retryExisting.value) !== sourceChecksum)
+    if (retryNeedsUpdate) {
+      const retryWrite = writeRawTwoStep(keys.retryFreeze, keys.retryFreezeTemp, source.raw)
+      if (!retryWrite.ok) {
+        return failWith(
+          'error',
+          'freeze',
+          `retry_freeze_${retryWrite.stage}`,
+          `重试冻结写入失败：${retryWrite.error}`,
+        )
+      }
+      const retryMetaWrite = writeRawTwoStep(
+        keys.retryFreezeMeta,
+        keys.retryFreezeMetaTemp,
+        JSON.stringify(
+          buildFreezeMeta(worldId, source.sourceKey, source.source, source.schemaVersion, source.raw, now, origin),
+        ),
+      )
+      if (!retryMetaWrite.ok) {
+        return failWith(
+          'error',
+          'freeze',
+          `retry_freeze_meta_${retryMetaWrite.stage}`,
+          `重试冻结来源信息写入失败：${retryMetaWrite.error}`,
+        )
+      }
+      retryFreezeChecksum = sourceChecksum
+    }
+    const existingMeta = readV2Freeze(worldId)
+    if (existingMeta.status !== 'valid') {
+      const metaWrite = writeRawTwoStep(
+        keys.freezeMeta,
+        keys.freezeMetaTemp,
+        JSON.stringify(
+          buildFreezeMeta(worldId, source.sourceKey, source.source, source.schemaVersion, source.raw, now, origin),
+        ),
+      )
+      if (!metaWrite.ok) {
+        return failWith('error', 'freeze', `freeze_meta_${metaWrite.stage}`, metaWrite.error)
       }
     }
   }
   const frozen = readV2Freeze(worldId)
   if (frozen.status !== 'valid') {
-    return {
-      status: 'error',
-      step: 'freeze',
-      reason: 'freeze_verify_failed',
-      error: frozen.status === 'empty' ? '冻结备份缺失' : frozen.error,
-      warnings,
-    }
+    return failWith(
+      'error',
+      'freeze',
+      'freeze_verify_failed',
+      frozen.status === 'empty' ? '冻结备份缺失' : frozen.error,
+    )
   }
 
   // 5. v3 临时档：写入 + 回读 + 校验
   const tempErr = writeRaw(keys.temp, v3Raw)
   if (tempErr) {
-    return {
-      status: 'error',
-      step: 'temp_write',
-      reason: 'temp_write_failed',
-      error: tempErr,
-      warnings,
-    }
+    return failWith('error', 'temp_write', 'temp_write_failed', tempErr)
   }
   const tempRead = readRaw(keys.temp)
   if (!tempRead.ok || tempRead.value !== v3Raw) {
-    removeKey(keys.temp)
-    return {
-      status: 'error',
-      step: 'temp_write',
-      reason: 'temp_readback_failed',
-      error: tempRead.ok ? 'v3 临时档回读不一致' : tempRead.error,
-      warnings,
-    }
+    return failWith(
+      'error',
+      'temp_write',
+      'temp_readback_failed',
+      tempRead.ok ? 'v3 临时档回读不一致' : tempRead.error,
+      true,
+    )
   }
   const tempValidation = (options.validateV3 ?? validateGameSaveV3)(JSON.parse(tempRead.value))
   if (!tempValidation.valid) {
-    removeKey(keys.temp)
-    return {
-      status: 'error',
-      step: 'temp_write',
-      reason: 'temp_validation_failed',
-      error: `v3 临时档校验失败 (${tempValidation.errors.length} 个错误)`,
-      warnings,
-    }
+    return failWith(
+      'error',
+      'temp_write',
+      'temp_validation_failed',
+      `v3 临时档校验失败 (${tempValidation.errors.length} 个错误)`,
+      true,
+    )
   }
 
   // 5b. 并发升级保护：临时档就绪后复查权威记录
   const concurrent = readV3Authority(worldId)
   if (concurrent.status === 'valid') {
-    removeKey(keys.temp)
-    return {
-      status: 'already_v3',
-      step: 'authority_check',
-      authority: concurrent.record,
-      warnings,
-    }
+    const tempErr2 = removeKey(keys.temp)
+    if (tempErr2) warnings.push(`v3 临时档清理失败：${tempErr2}`)
+    return { status: 'already_v3', step: 'authority_check', authority: concurrent.record, warnings }
   }
   if (concurrent.status !== 'empty') {
-    removeKey(keys.temp)
-    return {
-      status: 'blocked',
-      step: 'authority_check',
-      reason: `authority_${concurrent.status}`,
-      error: concurrent.error,
-      warnings,
-    }
+    return failWith('blocked', 'authority_check', `authority_${concurrent.status}`, concurrent.error, true)
   }
 
-  // 6. v3 主档：写入 + 回读
+  // 6. 提交声明：并发互斥令牌
+  const claim = acquireClaim(keys, worldId, now)
+  if (!claim.ok) {
+    return failWith('blocked', 'claim', 'claim_acquire_failed', claim.error, true)
+  }
+  claimNonce = claim.nonce
+
+  // 7. v3 主档：写入 + 回读
   const primaryErr = writeRaw(keys.primary, v3Raw)
   if (primaryErr) {
     // 保留已验证临时档，权威仍属 v2
-    return {
-      status: 'error',
-      step: 'primary_write',
-      reason: 'primary_write_failed',
-      error: primaryErr,
-      warnings,
-    }
+    return failWith('error', 'primary_write', 'primary_write_failed', primaryErr)
   }
   const primaryRead = readRaw(keys.primary)
   if (!primaryRead.ok || primaryRead.value !== v3Raw) {
-    return {
-      status: 'error',
-      step: 'primary_write',
-      reason: 'primary_readback_failed',
-      error: primaryRead.ok ? 'v3 主档回读不一致' : primaryRead.error,
-      warnings,
-    }
+    return failWith(
+      'error',
+      'primary_write',
+      'primary_readback_failed',
+      primaryRead.ok ? 'v3 主档回读不一致' : primaryRead.error,
+    )
   }
 
-  // 7. 权威记录：唯一提交点。
-  //    写前最后复查一次：若另一个标签页已完成升级，放弃本次提交（不覆盖对方权威）。
+  // 8. 遗产：复制到 v3 独占副本（升级后唯一权威遗产来源）
+  const legacyCopy = copyLegacyToV3(worldId, keys)
+  if (!legacyCopy.ok) {
+    return failWith('error', 'legacy_copy', 'legacy_copy_failed', legacyCopy.error)
+  }
+
+  // 9. 世界索引：登记到 v3 索引（幂等）
+  const indexErr = registerWorldInIndexV3(worldId, now)
+  if (indexErr !== null) {
+    return failWith('error', 'index_register', 'index_register_failed', indexErr)
+  }
+
+  // 10. 权威记录：唯一提交点。
+  //     写前最后复查权威记录，并重读 claim（可验证并发提交）。
   const beforeAuthority = readV3Authority(worldId)
   if (beforeAuthority.status === 'valid') {
-    removeKey(keys.temp)
-    return {
-      status: 'already_v3',
-      step: 'authority_check',
-      authority: beforeAuthority.record,
-      warnings,
-    }
+    const tempErr3 = removeKey(keys.temp)
+    if (tempErr3) warnings.push(`v3 临时档清理失败：${tempErr3}`)
+    releaseOwnClaim()
+    return { status: 'already_v3', step: 'authority_check', authority: beforeAuthority.record, warnings }
   }
   if (beforeAuthority.status !== 'empty') {
-    removeKey(keys.temp)
+    return failWith('blocked', 'authority_check', `authority_${beforeAuthority.status}`, beforeAuthority.error, true)
+  }
+  if (!isClaimOwned(keys, claimNonce)) {
+    // 失败方不得删除成功方的数据：不清理临时档，也不删除已被接管的声明
     return {
       status: 'blocked',
-      step: 'authority_check',
-      reason: `authority_${beforeAuthority.status}`,
-      error: beforeAuthority.error,
+      step: 'claim',
+      reason: 'concurrent_conflict',
+      error: '提交声明已被其他标签页接管，本次提交放弃（未写入权威记录）',
       warnings,
     }
   }
 
-  const legacyProbe = probeLegacyForAuthority(worldId)
   const authority: V3AuthorityRecord = {
     schemaVersion: V3_AUTHORITY_SCHEMA_VERSION,
     worldId,
@@ -836,43 +1326,41 @@ export function commitV3(
     saveBytes: v3Raw.length,
     saveChecksum: v3Checksum,
     legacyKey: worldSaveKeys(worldId).legacy,
-    legacySource: legacyProbe.source,
-    legacyChecksum: legacyProbe.checksum,
+    legacySource: legacyCopy.source,
+    legacyChecksum: legacyCopy.checksum,
+    legacyV3Key: keys.legacy,
+    legacyV3Checksum: legacyCopy.checksum,
     freezeKey: keys.freeze,
     freezeSourceKey: frozen.meta.sourceKey,
     freezeSource: frozen.meta.source,
     freezeBytes: frozen.raw.length,
     freezeChecksum: rawChecksum(frozen.raw),
+    migrationSourceChecksum: sourceChecksum,
+    retryFreezeChecksum,
     migratedAt: now,
     migrationId: options.migrationId ?? makeMigrationId(now),
   }
   const authorityRaw = JSON.stringify(authority)
   const authorityErr = writeRaw(keys.authority, authorityRaw)
   if (authorityErr) {
-    return {
-      status: 'error',
-      step: 'authority_write',
-      reason: 'authority_write_failed',
-      error: authorityErr,
-      warnings,
-    }
+    return failWith('error', 'authority_write', 'authority_write_failed', authorityErr)
   }
   const authorityReadBack = readV3Authority(worldId)
   if (authorityReadBack.status !== 'valid') {
     // 权威记录不可信：撤销它，保持 v2 仍为权威
     removeKey(keys.authority)
-    return {
-      status: 'error',
-      step: 'authority_write',
-      reason: 'authority_readback_failed',
-      error: '权威记录回读校验失败，已撤销该权威记录（v2 仍为权威）',
-      warnings,
-    }
+    return failWith(
+      'error',
+      'authority_write',
+      'authority_readback_failed',
+      '权威记录回读校验失败，已撤销该权威记录（v2 仍为权威）',
+    )
   }
 
-  // 8. 清理 v3 临时档（失败只警告）
+  // 11. 清理 v3 临时档与自己的声明（失败只警告）
   const cleanupErr = removeKey(keys.temp)
   if (cleanupErr) warnings.push(`v3 临时档清理失败，可在下次启动时清理：${cleanupErr}`)
+  releaseOwnClaim()
 
   return {
     status: 'success',
@@ -880,29 +1368,6 @@ export function commitV3(
     authority: authorityReadBack.record,
     warnings,
   }
-}
-
-/** 权威记录里的遗产登记：只记录当时可读的遗产来源与校验和，不复制第二份遗产 */
-function probeLegacyForAuthority(worldId: string): {
-  source: 'primary' | 'temp' | 'none'
-  checksum: string | null
-} {
-  const keys = worldSaveKeys(worldId)
-  const primary = readRaw(keys.legacy)
-  if (primary.ok && primary.value !== null) {
-    const des = deserializeWorldLegacy(primary.value)
-    if (des.status === 'valid') {
-      return { source: 'primary', checksum: rawChecksum(primary.value) }
-    }
-  }
-  const temp = readRaw(keys.legacyTemp)
-  if (temp.ok && temp.value !== null) {
-    const des = deserializeWorldLegacy(temp.value)
-    if (des.status === 'valid') {
-      return { source: 'temp', checksum: rawChecksum(temp.value) }
-    }
-  }
-  return { source: 'none', checksum: null }
 }
 
 /* ============================================================
@@ -913,32 +1378,148 @@ export type V2RestoreResult =
   | {
       status: 'restored'
       raw: string
-      /** 相对冻结备份丢失的 v3 天数（无法读取 v3 时为 null） */
+      /** 相对回退基线丢失的 v3 天数（无法读取 v3 时为 null） */
       lostDays: number | null
       warnings: string[]
+      /** 实际使用的回退基线 */
+      baseline: 'freeze' | 'retryFreeze'
+      /** true = 权威已撤销后补做的清理重试 */
+      retried: boolean
     }
   | { status: 'blocked'; reason: string; error: string }
 
-/**
- * 用冻结的原始字节显式恢复 v2 存档。
- *
- * 顺序：写回 v2 主档（回读校验）→ 删除权威记录 → 删除 v3 主档/临时档。
- * 冻结备份保留，便于再次回退或审计。
- * 会丢失的 v3 进度：冻结之后产生的全部 v3 变更（日期推进、平台生态、日志等），
- * 因为 v2 主档被恢复为冻结时的原始字节。
- */
-export function restoreV2Backup(worldId: string): V2RestoreResult {
-  assertValidWorldId(worldId)
-  const keys = worldSaveKeysV3(worldId)
-  const v2Keys = worldSaveKeys(worldId)
+function pickRestoreBaseline(worldId: string):
+  | { ok: true; kind: 'freeze' | 'retryFreeze'; raw: string }
+  | { ok: false; reason: string; error: string } {
+  const retry = readV2FreezeRetry(worldId)
+  if (retry.status === 'valid') return { ok: true, kind: 'retryFreeze', raw: retry.raw }
+  if (retry.status === 'corrupted') {
+    // 重试基线损坏时不能静默改用较早的首次冻结
+    return {
+      ok: false,
+      reason: 'retry_freeze_unusable',
+      error: `重试冻结基线不可用，拒绝静默恢复到较早进度：${retry.error}`,
+    }
+  }
+  const freeze = readV2Freeze(worldId)
+  if (freeze.status === 'valid') return { ok: true, kind: 'freeze', raw: freeze.raw }
+  return {
+    ok: false,
+    reason: 'freeze_unusable',
+    error: freeze.status === 'empty' ? '冻结备份缺失，拒绝回退' : freeze.error,
+  }
+}
 
-  const authority = readV3Authority(worldId)
-  if (authority.status === 'empty') {
+function computeLostDays(worldId: string, baselineRaw: string): number | null {
+  const keys = worldSaveKeysV3(worldId)
+  const v3Read = readRaw(keys.primary)
+  if (!v3Read.ok || v3Read.value === null) return null
+  try {
+    const parsed = JSON.parse(v3Read.value) as { state?: { day?: unknown } }
+    const baselineParsed = JSON.parse(baselineRaw) as { state?: { day?: unknown } }
+    const v3Day = parsed.state?.day
+    const baselineDay = baselineParsed.state?.day
+    if (typeof v3Day === 'number' && typeof baselineDay === 'number') {
+      return Math.max(0, v3Day - baselineDay)
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** 把基线字节幂等写回 v2 主档并回读校验 */
+function writeBackV2Primary(
+  worldId: string,
+  raw: string,
+): { ok: true } | { ok: false; reason: string; error: string } {
+  const v2Keys = worldSaveKeys(worldId)
+  const writeBack = writeRaw(v2Keys.primary, raw)
+  if (writeBack) return { ok: false, reason: 'v2_write_failed', error: writeBack }
+  const readBack = readRaw(v2Keys.primary)
+  if (!readBack.ok || readBack.value !== raw) {
+    return {
+      ok: false,
+      reason: 'v2_readback_failed',
+      error: readBack.ok ? 'v2 主档回读不一致' : readBack.error,
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * 权威已撤销、但 v3 主档/临时档仍有残留时的「清理重试」。
+ *
+ * 语义：幂等写回基线字节 → 清理残留 v3 主档/临时档 → 返回 restored（retried=true）。
+ * 该路径只在权威为空时可用，因此不会影响任何仍在生效的 v3 权威数据。
+ */
+function retryCleanupRestore(worldId: string): V2RestoreResult {
+  const keys = worldSaveKeysV3(worldId)
+  const primaryRaw = readRaw(keys.primary)
+  if (!primaryRaw.ok) {
+    return { status: 'blocked', reason: 'v3_read_error', error: primaryRaw.error }
+  }
+  const tempRaw = readRaw(keys.temp)
+  if (!tempRaw.ok) {
+    return { status: 'blocked', reason: 'v3_read_error', error: tempRaw.error }
+  }
+  const hasResidual = primaryRaw.value !== null || tempRaw.value !== null
+  if (!hasResidual) {
     return {
       status: 'blocked',
       reason: 'no_authority',
       error: '该世界尚无 v3 权威记录，无需回退',
     }
+  }
+
+  const baseline = pickRestoreBaseline(worldId)
+  if (!baseline.ok) {
+    return { status: 'blocked', reason: baseline.reason, error: baseline.error }
+  }
+  const writeBack = writeBackV2Primary(worldId, baseline.raw)
+  if (!writeBack.ok) {
+    return { status: 'blocked', reason: writeBack.reason, error: writeBack.error }
+  }
+
+  const warnings: string[] = []
+  const primaryRemove = removeKey(keys.primary)
+  if (primaryRemove) warnings.push(`v3 主档清理失败，可再次重试：${primaryRemove}`)
+  const tempRemove = removeKey(keys.temp)
+  if (tempRemove) warnings.push(`v3 临时档清理失败，可再次重试：${tempRemove}`)
+
+  return {
+    status: 'restored',
+    raw: baseline.raw,
+    lostDays: null,
+    warnings,
+    baseline: baseline.kind,
+    retried: true,
+  }
+}
+
+/**
+ * 用冻结的原始字节显式恢复 v2 存档。
+ *
+ * 顺序（提交点是「撤销权威」）：
+ *  1. 校验权威记录与回退基线（有重试基线时优先用重试基线）；
+ *  2. 写 claim（互斥令牌）；
+ *  3. 写回 v2 主档 + 回读校验；
+ *  4. CAS：权威原始字节必须与开始时一致、claim 仍属于自己；
+ *  5. 删除权威记录 = **回退的提交点**；失败 → blocked/authority_remove_failed，
+ *     **绝不删除 v3 主档/临时档，绝不返回 restored**；
+ *  6. 清理 v3 主档/临时档（best-effort，失败只警告）。
+ *
+ * 权威已为空但仍有 v3 残留时，走幂等「清理重试」，返回 retried=true。
+ * 冻结备份保留，便于再次回退或审计。
+ * 会丢失的 v3 进度：所选基线之后产生的全部 v3 变更（日期推进、平台生态、日志等）。
+ */
+export function restoreV2Backup(worldId: string): V2RestoreResult {
+  assertValidWorldId(worldId)
+  const keys = worldSaveKeysV3(worldId)
+
+  const authority = readV3Authority(worldId)
+  if (authority.status === 'empty') {
+    return retryCleanupRestore(worldId)
   }
   if (authority.status !== 'valid') {
     return {
@@ -948,59 +1529,78 @@ export function restoreV2Backup(worldId: string): V2RestoreResult {
     }
   }
 
-  const frozen = readV2Freeze(worldId)
-  if (frozen.status !== 'valid') {
-    return {
-      status: 'blocked',
-      reason: 'freeze_unusable',
-      error: frozen.status === 'empty' ? '冻结备份缺失，拒绝回退' : frozen.error,
-    }
+  const baseline = pickRestoreBaseline(worldId)
+  if (!baseline.ok) {
+    return { status: 'blocked', reason: baseline.reason, error: baseline.error }
   }
-  if (rawChecksum(frozen.raw) !== authority.record.freezeChecksum) {
+  const baselineChecksum = rawChecksum(baseline.raw)
+  const expectedChecksum =
+    baseline.kind === 'retryFreeze'
+      ? authority.record.migrationSourceChecksum
+      : authority.record.freezeChecksum
+  if (baselineChecksum !== expectedChecksum) {
     return {
       status: 'blocked',
       reason: 'freeze_mismatch',
-      error: '冻结备份与权威记录不一致，拒绝回退',
+      error: '回退基线字节与权威记录不一致，拒绝回退',
     }
   }
 
-  const v3Read = readRaw(keys.primary)
-  let lostDays: number | null = null
-  if (v3Read.ok && v3Read.value !== null) {
-    try {
-      const parsed = JSON.parse(v3Read.value) as { state?: { day?: unknown } }
-      const frozenParsed = JSON.parse(frozen.raw) as { state?: { day?: unknown } }
-      const v3Day = parsed.state?.day
-      const v2Day = frozenParsed.state?.day
-      if (typeof v3Day === 'number' && typeof v2Day === 'number') {
-        lostDays = Math.max(0, v3Day - v2Day)
-      }
-    } catch {
-      lostDays = null
-    }
+  const lostDays = computeLostDays(worldId, baseline.raw)
+
+  const claim = acquireClaim(keys, worldId, Date.now())
+  if (!claim.ok) {
+    return { status: 'blocked', reason: 'claim_acquire_failed', error: claim.error }
+  }
+  const releaseOwn = (): void => {
+    releaseClaim(keys, claim.nonce)
   }
 
-  const writeBack = writeRaw(v2Keys.primary, frozen.raw)
-  if (writeBack) {
-    return { status: 'blocked', reason: 'v2_write_failed', error: writeBack }
+  const writeBack = writeBackV2Primary(worldId, baseline.raw)
+  if (!writeBack.ok) {
+    releaseOwn()
+    return { status: 'blocked', reason: writeBack.reason, error: writeBack.error }
   }
-  const writeBackRead = readRaw(v2Keys.primary)
-  if (!writeBackRead.ok || writeBackRead.value !== frozen.raw) {
+
+  // CAS：权威原始字节必须与开始时完全一致，且 claim 仍属于自己
+  const cas = readV3Authority(worldId)
+  if (
+    cas.status !== 'valid' ||
+    cas.raw !== authority.raw ||
+    !isClaimOwned(keys, claim.nonce)
+  ) {
+    releaseOwn()
     return {
       status: 'blocked',
-      reason: 'v2_readback_failed',
-      error: writeBackRead.ok ? 'v2 主档回读不一致' : writeBackRead.error,
+      reason: 'concurrent_conflict',
+      error: '权威记录或提交声明已变化，本次回退放弃（未撤销权威、未删除 v3 数据）',
     }
   }
 
-  // 撤销权威（回退的提交点），再清理 v3 数据
-  const warnings: string[] = []
   const authorityRemove = removeKey(keys.authority)
-  if (authorityRemove) warnings.push(`权威记录删除失败：${authorityRemove}`)
-  const primaryRemove = removeKey(keys.primary)
-  if (primaryRemove) warnings.push(`v3 主档删除失败：${primaryRemove}`)
-  const tempRemove = removeKey(keys.temp)
-  if (tempRemove) warnings.push(`v3 临时档删除失败：${tempRemove}`)
+  if (authorityRemove) {
+    // 提交点失败：v3 主档 / 临时档必须保持可读，且不得返回 restored
+    releaseOwn()
+    return {
+      status: 'blocked',
+      reason: 'authority_remove_failed',
+      error: `撤销权威记录失败，v3 数据保持可读：${authorityRemove}`,
+    }
+  }
 
-  return { status: 'restored', raw: frozen.raw, lostDays, warnings }
+  const warnings: string[] = []
+  const primaryRemove = removeKey(keys.primary)
+  if (primaryRemove) warnings.push(`v3 主档删除失败，可再次回退做清理重试：${primaryRemove}`)
+  const tempRemove = removeKey(keys.temp)
+  if (tempRemove) warnings.push(`v3 临时档删除失败，可再次回退做清理重试：${tempRemove}`)
+  releaseOwn()
+
+  return {
+    status: 'restored',
+    raw: baseline.raw,
+    lostDays,
+    warnings,
+    baseline: baseline.kind,
+    retried: false,
+  }
 }

@@ -9,9 +9,13 @@
 
 import {
   commitV3,
+  listAuthoritativeWorlds,
   loadAuthoritativeSave,
+  loadAuthoritativeWorld,
   readV2Freeze,
+  readV2FreezeRetry,
   readV3Authority,
+  readWorldIndexV3,
   restoreV2Backup,
 } from '../save/v3Authority'
 import type { V3CommitOptions } from '../save/v3Authority'
@@ -25,6 +29,14 @@ interface HarnessApi {
   keys: (worldId: string) => unknown
   rawAll: () => Record<string, string>
   restoreV2: (worldId: string) => unknown
+  /** 正常世界入口：先发现 */
+  list: () => unknown
+  /** 正常世界入口：再进入（只返回摘要，避免跨进程传输整份存档） */
+  loadWorld: (worldId: string) => unknown
+  /** v3 世界索引快照 */
+  index: () => unknown
+  /** 重试冻结基线 */
+  retryFreeze: (worldId: string) => unknown
 }
 
 const api: HarnessApi = {
@@ -65,6 +77,35 @@ const api: HarnessApi = {
     return out
   },
   restoreV2: (worldId) => restoreV2Backup(worldId),
+  list: () => listAuthoritativeWorlds(),
+  index: () => readWorldIndexV3(),
+  retryFreeze: (worldId) => {
+    const result = readV2FreezeRetry(worldId)
+    if (result.status !== 'valid') return result
+    return { status: 'valid', meta: result.meta, bytes: result.raw.length }
+  },
+  loadWorld: (worldId) => {
+    const result = loadAuthoritativeWorld(worldId)
+    if (result.status === 'v3') {
+      return {
+        status: 'v3',
+        worldId: result.worldId,
+        runId: result.save.runId,
+        day: result.save.state.day,
+        legacyPoints: result.legacy ? result.legacy.totalLegacyPoints : null,
+      }
+    }
+    if (result.status === 'v2') {
+      return {
+        status: 'v2',
+        worldId: result.worldId,
+        runId: result.save.runId,
+        day: result.save.state.day,
+        legacyPoints: result.legacy ? result.legacy.totalLegacyPoints : null,
+      }
+    }
+    return result
+  },
 }
 
 ;(window as unknown as { __v3?: HarnessApi }).__v3 = api

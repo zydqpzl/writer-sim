@@ -134,6 +134,12 @@ export interface WorldSaveKeysV3 {
   temp: string
   /** v3 权威标记 key：写入成功即 v3 成为权威版本 */
   authority: string
+  /** 提交声明 key：并发提交的互斥令牌（可验证提交机制） */
+  claim: string
+  /** v3 独占遗产副本：升级后遗产的唯一权威来源 */
+  legacy: string
+  /** v3 独占遗产副本临时 key */
+  legacyTemp: string
   /** v2 原始字节冻结备份 key（内容是原始字符串，不是重新序列化的对象） */
   freeze: string
   /** 冻结备份临时 key（两步写入保护） */
@@ -142,14 +148,19 @@ export interface WorldSaveKeysV3 {
   freezeMeta: string
   /** 冻结备份来源信息临时 key */
   freezeMetaTemp: string
+  /** 重试冻结 key：首次升级失败、v2 又推进后的“最后有效 v2”基线 */
+  retryFreeze: string
+  retryFreezeTemp: string
+  retryFreezeMeta: string
+  retryFreezeMetaTemp: string
 }
 
 /**
  * 生成指定世界的 v3 key 组。
  *
  * 与 v2 key 组（worldSaveKeys）零交集，且同一 worldId 多次调用结果一致。
- * 注意：v3 不改变 LegacyProfile 结构，遗产仍存放在 v2 的 `-legacy-v1`；
- * 权威记录里只登记该 key 与当时的原始校验和，用于回退校验，不复制第二份遗产。
+ * 遗产在升级时复制到 v3 独占副本（`-legacy-v3`）：升级后 v3 只认这份副本，
+ * 旧版标签页对 `-legacy-v1` 的写入不再影响权威数据。
  */
 export function worldSaveKeysV3(worldId: string): WorldSaveKeysV3 {
   assertValidWorldId(worldId)
@@ -158,12 +169,30 @@ export function worldSaveKeysV3(worldId: string): WorldSaveKeysV3 {
     primary: `${base}-save-v3`,
     temp: `${base}-save-v3.tmp`,
     authority: `${base}-save-v3-authority`,
+    claim: `${base}-save-v3-claim`,
+    legacy: `${base}-legacy-v3`,
+    legacyTemp: `${base}-legacy-v3.tmp`,
     freeze: `${base}-save-v2-freeze`,
     freezeTemp: `${base}-save-v2-freeze.tmp`,
     freezeMeta: `${base}-save-v2-freeze.meta`,
     freezeMetaTemp: `${base}-save-v2-freeze.meta.tmp`,
+    retryFreeze: `${base}-save-v2-freeze.latest`,
+    retryFreezeTemp: `${base}-save-v2-freeze.latest.tmp`,
+    retryFreezeMeta: `${base}-save-v2-freeze.latest.meta`,
+    retryFreezeMetaTemp: `${base}-save-v2-freeze.latest.meta.tmp`,
   }
 }
+
+/**
+ * v3 世界索引 key（升级后世界发现的唯一权威来源）。
+ *
+ * 旧版 `freelancer-survival-worlds-v1` 仍由旧版标签页维护，
+ * 升级后的世界登记在 v3 索引里，因此旧版“清除世界”不会让世界从新版入口消失。
+ */
+export const WORLD_INDEX_V3_KEY = 'freelancer-survival-worlds-v3'
+
+/** v3 世界索引临时 key（两步写入保护） */
+export const WORLD_INDEX_V3_TEMP_KEY = 'freelancer-survival-worlds-v3.tmp'
 
 // ---------------------------------------------------------------------------
 // 旧存档迁移（目标 ID 与进度标记分别设计）

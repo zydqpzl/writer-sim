@@ -6,14 +6,18 @@
  * 覆盖：
  * A. key 清单：v3 独立键与 v2 键零交集、按世界隔离；
  * B. 正常切换：原始字节冻结（非重新序列化）、权威记录、只读 v3；
- * C. 冻结不可覆盖与重复尝试幂等；
+ * C. 冻结不可覆盖与重复尝试幂等（含 v2 推进后的重试基线）；
  * D. 故障注入：备份失败 / 临时写入或回读失败 / 主档提交失败 /
  *    提交后清理中断 / 刷新重试 / 两个新版标签页同时升级；
  * E. 内存迁移或校验失败不改动可恢复旧档；
  * F. 已有权威 v3 时禁止回落 v2；
  * G. 显式回退冻结备份与丢失进度；
  * H. 旧版 v2 写/删操作对 v3 数据零影响；
- * I. 场景覆盖：旧单档经 W1-C 迁入、已有 v2 世界、新建 v3 世界、A→B→A、未来版本拒绝。
+ * I. 场景覆盖：旧单档经 W1-C 迁入、已有 v2 世界、新建 v3 世界、A→B→A、未来版本拒绝；
+ * J. 回退提交点：权威撤销失败不删 v3、不返回 restored；撤销成功但清理失败后可重试；
+ * K. 升级后单一权威来源：旧版结算 / 清除世界后，从正常世界入口仍可发现、进入、读取正确遗产；
+ * L. 可验证并发提交：A 最后一次读到空权威后 B 先提交，只有一个生效且失败方不误删成功方数据；
+ * M. 冻结后失败、v2 又推进：保留首次冻结字节、迁移较新进度、回退优先使用重试基线。
  */
 
 import {
@@ -27,12 +31,17 @@ import {
   purgeWorld,
   worldSaveKeys,
   worldSaveKeysV3,
+  WORLD_INDEX_V3_KEY,
 } from './index'
 import {
   commitV3,
+  listAuthoritativeWorlds,
   loadAuthoritativeSave,
+  loadAuthoritativeWorld,
   readV2Freeze,
+  readV2FreezeRetry,
   readV3Authority,
+  readWorldIndexV3,
   restoreV2Backup,
   rawChecksum,
   V3_AUTHORITY_SCHEMA_VERSION,
@@ -57,10 +66,13 @@ interface MockFaults {
   once?: boolean
   /** 写入成功后同步回调（用于模拟两个标签页并发） */
   onAfterSet?: (key: string) => void
+  /** 读取前同步回调；count 是该 key 之前已被读取的次数（从 0 开始） */
+  onBeforeGet?: (key: string, count: number) => void
 }
 
 class MockLocalStorage implements Storage {
   private store = new Map<string, string>()
+  private getCounts = new Map<string, number>()
   faults: MockFaults = {}
   writes: string[] = []
   removes: string[] = []
@@ -70,11 +82,15 @@ class MockLocalStorage implements Storage {
   }
   clear(): void {
     this.store.clear()
+    this.getCounts.clear()
   }
   key(index: number): string | null {
     return Array.from(this.store.keys())[index] ?? null
   }
   getItem(key: string): string | null {
+    const count = this.getCounts.get(key) ?? 0
+    this.getCounts.set(key, count + 1)
+    this.faults.onBeforeGet?.(key, count)
     return this.store.has(key) ? (this.store.get(key) as string) : null
   }
   setItem(key: string, value: string): void {
@@ -208,7 +224,7 @@ section('A. key 清单与物理隔离')
   )
   assert(
     new Set(v3All).size === v3All.length,
-    'A2 v3 自身七个 key 两两不同',
+    'A2 v3 自身十四个 key 两两不同（存档/声明/遗产/冻结/重试基线）',
   )
   const other = worldSaveKeysV3(WORLD_B)
   assert(
@@ -298,7 +314,7 @@ section('B. 正常切换：冻结原始字节 → 权威记录 → 只读 v3')
     authorityRead.status === 'valid' &&
       authorityRead.record.legacySource === 'primary' &&
       authorityRead.record.legacyChecksum === rawChecksum(legacyBefore as string),
-    'B10 权威记录同时登记遗产来源与校验和（不复制第二份遗产）',
+    'B10 权威记录同时登记旧版遗产来源与 v3 遗产副本校验和',
   )
 }
 
@@ -332,24 +348,63 @@ section('C. 冻结不可覆盖 / 重复尝试幂等')
     'C4 旧版标签页写入的 v2 存档保留（作为回退层，不被切换流程删除）',
   )
 
-  // 直接构造“来源变化 + 冻结已存在”的冲突：换一个世界，先冻结再改来源
+  // 来源推进 + 冻结已存在：首次冻结不可覆盖，但改写重试基线后允许继续升级
   resetAll()
   seedWorld(WORLD_B, makeV2Save('run-world-v3b', 1))
   const first = commitV3(WORLD_B, { now: 10, migrationId: 'mig-b-1' })
   assert(first.status === 'success', 'C5 第二世界首次切换成功')
   const bV3 = worldSaveKeysV3(WORLD_B)
-  const frozenB = rawOf(bV3.freeze)
-  // 删掉权威与 v3 主档，但保留冻结备份，模拟“升级后回退到 v2 再尝试升级”
+  const bV2 = worldSaveKeys(WORLD_B)
+  const frozenB = rawOf(bV3.freeze) as string
+  // 删掉权威与 v3 主档，但保留首次冻结，模拟“升级后回退到 v2 再尝试升级”
   mock.removeItem(bV3.authority)
   mock.removeItem(bV3.primary)
   writeWorldSave(WORLD_B, makeV2Save('run-world-v3b', 7))
-  const conflict = commitV3(WORLD_B, { now: 20, migrationId: 'mig-b-2' })
+  const advancedB = rawOf(bV2.primary) as string
+  const retried = commitV3(WORLD_B, { now: 20, migrationId: 'mig-b-2' })
   assert(
-    conflict.status === 'blocked' && conflict.reason === 'freeze_conflict',
-    'C6 来源字节与已冻结备份不一致时拒绝切换（冻结备份不被覆盖）',
+    retried.status === 'success',
+    'C6 首次冻结与当前来源不一致时不再死锁 freeze_conflict，记录重试基线后完成切换',
   )
-  assert(rawOf(bV3.freeze) === frozenB, 'C7 冲突后冻结备份仍未变')
-  assert(rawOf(bV3.authority) === null, 'C8 冲突时不会写入权威记录')
+  assert(rawOf(bV3.freeze) === frozenB, 'C7 首次冻结备份字节完全未变（永不被覆盖）')
+  const retryFreezeB = readV2FreezeRetry(WORLD_B)
+  assert(
+    retryFreezeB.status === 'valid' && retryFreezeB.raw === advancedB,
+    'C8 重试基线保存的是当前（更新）的 v2 来源原始字节',
+  )
+  const authorityB = readV3Authority(WORLD_B)
+  assert(
+    authorityB.status === 'valid' &&
+      authorityB.record.freezeChecksum === rawChecksum(frozenB) &&
+      authorityB.record.migrationSourceChecksum === rawChecksum(advancedB) &&
+      authorityB.record.retryFreezeChecksum === rawChecksum(advancedB),
+    'C9 权威记录同时登记首次冻结校验和与本次迁移来源校验和',
+  )
+
+  // 重试基线写入失败：仍然不能覆盖首次冻结，也不能生成权威记录
+  resetAll()
+  seedWorld('world-retry-freeze-fail', makeV2Save('run-retry-fail', 1))
+  commitV3('world-retry-freeze-fail', { now: 30, migrationId: 'mrf-1' })
+  const rfKeys = worldSaveKeysV3('world-retry-freeze-fail')
+  const rfFrozen = rawOf(rfKeys.freeze) as string
+  mock.removeItem(rfKeys.authority)
+  mock.removeItem(rfKeys.primary)
+  writeWorldSave('world-retry-freeze-fail', makeV2Save('run-retry-fail', 6))
+  mock.faults = { failWriteKeys: new Set([rfKeys.retryFreezeTemp]) }
+  const rfFail = commitV3('world-retry-freeze-fail', { now: 31, migrationId: 'mrf-2' })
+  mock.faults = {}
+  assert(
+    rfFail.status === 'error' &&
+      rfFail.step === 'freeze' &&
+      rfFail.reason === 'retry_freeze_temp_write',
+    'C10 重试基线写入失败时在 freeze 步骤中止（不静默退回较早进度）',
+  )
+  assert(rawOf(rfKeys.freeze) === rfFrozen, 'C11 重试基线失败后首次冻结仍未变')
+  assert(
+    readV3Authority('world-retry-freeze-fail').status === 'empty' &&
+      rawOf(rfKeys.primary) === null,
+    'C12 重试基线失败时不写入权威记录，也不保留新的 v3 主档',
+  )
 }
 
 /* ============================================================
@@ -840,7 +895,379 @@ section('I. 场景：W1-C 迁入 / 已有 v2 世界 / 新建 v3 世界 / A→B�
   const worldsList = listWorlds()
   assert(
     'items' in worldsList || 'error' in worldsList,
-    'I11 世界索引未因切换流程被创建或修改（本批不接入登记）',
+    'I11 旧版世界索引未因切换流程被修改（升级登记写在 v3 索引）',
+  )
+}
+
+/* ============================================================
+ * J. 回退提交点
+ * ============================================================ */
+
+section('J. 回退提交点：撤销失败不删数据 / 清理失败可重试')
+
+{
+  // J1-J5 撤销权威失败：不得删除 v3 数据、不得返回 restored
+  resetAll()
+  seedWorld('world-rollback-fail', makeV2Save('run-rollback-fail', 4))
+  commitV3('world-rollback-fail', { now: 200, migrationId: 'm-rbf' })
+  const failKeys = worldSaveKeysV3('world-rollback-fail')
+  const v3SaveBefore = rawOf(failKeys.primary)
+  const authorityBefore = rawOf(failKeys.authority)
+  const freezeBefore = rawOf(failKeys.freeze)
+  mock.faults = { failRemoveKeys: new Set([failKeys.authority]) }
+  const blocked = restoreV2Backup('world-rollback-fail')
+  mock.faults = {}
+  assert(
+    blocked.status === 'blocked' && blocked.reason === 'authority_remove_failed',
+    'J1 撤销权威失败时返回 blocked（authority_remove_failed），绝不返回 restored',
+  )
+  assert(
+    rawOf(failKeys.primary) === v3SaveBefore &&
+      rawOf(failKeys.authority) === authorityBefore &&
+      rawOf(failKeys.freeze) === freezeBefore,
+    'J2 撤销失败时 v3 主档、权威记录与冻结备份字节全部未变',
+  )
+  assert(
+    loadAuthoritativeSave('world-rollback-fail').status === 'v3',
+    'J3 撤销失败后原来的权威 v3 仍可正常读取',
+  )
+  const recovered = restoreV2Backup('world-rollback-fail')
+  assert(
+    recovered.status === 'restored' && recovered.retried === false,
+    'J4 故障清除后同一入口可成功完成回退',
+  )
+  assert(
+    readV3Authority('world-rollback-fail').status === 'empty' &&
+      rawOf(failKeys.primary) === null &&
+      rawOf(failKeys.temp) === null,
+    'J5 成功回退撤销权威并清理 v3 主档 / 临时档',
+  )
+
+  // J6-J10 撤销成功、清理失败 → 返回 restored + 警告，可重试清理
+  resetAll()
+  seedWorld('world-cleanup-retry', makeV2Save('run-cleanup-retry', 2))
+  commitV3('world-cleanup-retry', { now: 210, migrationId: 'm-cr' })
+  const crKeys = worldSaveKeysV3('world-cleanup-retry')
+  const crV2 = worldSaveKeys('world-cleanup-retry')
+  const crFrozen = rawOf(crKeys.freeze) as string
+  mock.faults = { failRemoveKeys: new Set([crKeys.primary]) }
+  const partial = restoreV2Backup('world-cleanup-retry')
+  mock.faults = {}
+  assert(
+    partial.status === 'restored' &&
+      partial.warnings.some((warn) => warn.includes('v3 主档删除失败')),
+    'J6 权威撤销成功但 v3 清理失败 → 仍返回 restored 并给出清理警告',
+  )
+  assert(
+    readV3Authority('world-cleanup-retry').status === 'empty' &&
+      rawOf(crKeys.primary) !== null,
+    'J7 此时权威已撤销，但 v3 主档仍有残留（可重试）',
+  )
+  const retriedCleanup = restoreV2Backup('world-cleanup-retry')
+  assert(
+    retriedCleanup.status === 'restored' && retriedCleanup.retried === true,
+    'J8 再次调用走幂等清理重试路径（retried=true）',
+  )
+  assert(
+    rawOf(crKeys.primary) === null && rawOf(crKeys.temp) === null,
+    'J9 清理重试后 v3 主档 / 临时档均已删除',
+  )
+  assert(
+    rawOf(crV2.primary) === crFrozen,
+    'J10 清理重试幂等写回冻结原始字节（v2 主档可正常读取）',
+  )
+
+  // J11-J12 回退期间的并发变化：CAS 拒绝，且不删除任何 v3 数据
+  resetAll()
+  seedWorld('world-restore-race', makeV2Save('run-restore-race', 3))
+  commitV3('world-restore-race', { now: 220, migrationId: 'm-rrace' })
+  const rrKeys = worldSaveKeysV3('world-restore-race')
+  const rrAuthorityRaw = rawOf(rrKeys.authority) as string
+  const rrPrimary = rawOf(rrKeys.primary)
+  let casFired = false
+  let authorityReads = 0
+  mock.faults = {
+    onBeforeGet: (key) => {
+      if (casFired || key !== rrKeys.authority) return
+      // 回退开始后第 2 次读取权威 key = 撤销权威前的 CAS 校验
+      authorityReads++
+      if (authorityReads !== 2) return
+      casFired = true
+      const record = JSON.parse(rrAuthorityRaw) as Record<string, unknown>
+      mock.setItem(
+        rrKeys.authority,
+        JSON.stringify({ ...record, migrationId: 'm-other-tab' }),
+      )
+    },
+  }
+  const raceRestore = restoreV2Backup('world-restore-race')
+  mock.faults = {}
+  assert(
+    raceRestore.status === 'blocked' && raceRestore.reason === 'concurrent_conflict',
+    'J11 回退期间权威记录被改写 → CAS 拒绝（blocked/concurrent_conflict）',
+  )
+  assert(
+    rawOf(rrKeys.primary) === rrPrimary &&
+      readV3Authority('world-restore-race').status === 'valid',
+    'J12 回退落败时不删除 v3 主档与权威记录',
+  )
+}
+
+/* ============================================================
+ * K. 升级后单一权威来源（旧版结算 / 清除世界）
+ * ============================================================ */
+
+section('K. 升级后单一权威来源：旧版结算 / 清除世界后仍可从正常入口发现与进入')
+
+{
+  const worldId = 'world-single-source'
+  resetAll()
+  const world = seedWorld(worldId, makeV2Save('run-single-source', 5))
+  const migratedLegacy = createDefaultLegacyProfile()
+  migratedLegacy.totalLegacyPoints = 77
+  migratedLegacy.unlockedIdentityIds = ['default', 'writer']
+  writeWorldLegacy(worldId, migratedLegacy)
+  const migratedLegacyRaw = rawOf(worldSaveKeys(worldId).legacy) as string
+
+  const committed = commitV3(worldId, { now: 300, migrationId: 'm-single' })
+  assert(committed.status === 'success', 'K1 世界升级为 v3 权威')
+  const v3Keys = worldSaveKeysV3(worldId)
+  assert(
+    rawOf(v3Keys.legacy) === migratedLegacyRaw,
+    'K2 升级时把旧版遗产原始字节复制为 v3 独占副本（逐字节相同）',
+  )
+  const authorityK = readV3Authority(worldId)
+  assert(
+    authorityK.status === 'valid' &&
+      authorityK.record.legacyV3Checksum === rawChecksum(migratedLegacyRaw) &&
+      authorityK.record.legacyV3Key === v3Keys.legacy,
+    'K3 权威记录登记 v3 遗产副本 key 与校验和',
+  )
+  const indexK = readWorldIndexV3()
+  assert(
+    indexK.status === 'valid' &&
+      indexK.index.worlds.some((entry) => entry.worldId === worldId),
+    'K4 升级时登记到 v3 世界索引（升级后世界发现的唯一来源）',
+  )
+
+  // 正常世界入口：先发现，再进入
+  const listed = listAuthoritativeWorlds()
+  const entry = listed.items.find((item) => item.worldId === worldId)
+  assert(
+    entry !== undefined && entry.source === 'v3',
+    'K5 正常世界入口能发现已升级世界（source=v3）',
+  )
+  const loadedV3 = entry ? loadAuthoritativeWorld(entry.worldId) : null
+  assert(
+    loadedV3 !== null && loadedV3.status === 'v3' && loadedV3.save.runId === world.runId,
+    'K6 从正常入口可进入并读到 v3 存档',
+  )
+  assert(
+    loadedV3 !== null &&
+      loadedV3.status === 'v3' &&
+      loadedV3.legacy !== null &&
+      loadedV3.legacy.totalLegacyPoints === 77,
+    'K7 从正常入口读到 v3 遗产副本（77 点）',
+  )
+
+  // 旧版标签页：结算 = 删自己的世界存档 + 写自己的遗产
+  const settledLegacy = createDefaultLegacyProfile()
+  settledLegacy.totalLegacyPoints = 5
+  deleteWorldSave(worldId)
+  writeWorldLegacy(worldId, settledLegacy)
+  const settledEntry = listAuthoritativeWorlds().items.find((item) => item.worldId === worldId)
+  assert(
+    settledEntry !== undefined && settledEntry.source === 'v3',
+    'K8 旧版结算（删 v2 存档 + 写 v2 遗产）后世界仍可发现',
+  )
+  const loadedAfterSettle = settledEntry
+    ? loadAuthoritativeWorld(settledEntry.worldId)
+    : null
+  assert(
+    loadedAfterSettle !== null &&
+      loadedAfterSettle.status === 'v3' &&
+      loadedAfterSettle.save.runId === world.runId,
+    'K9 旧版结算后仍能进入并读取 v3 存档',
+  )
+  assert(
+    loadedAfterSettle !== null &&
+      loadedAfterSettle.status === 'v3' &&
+      loadedAfterSettle.legacy !== null &&
+      loadedAfterSettle.legacy.totalLegacyPoints === 77,
+    'K10 遗产只认 v3 副本：旧版写入的 5 点不会成为权威',
+  )
+
+  // 旧版标签页：清除世界（删 v2 存档 / 遗产 + 移除旧版索引条目）
+  const purged = purgeWorld(worldId)
+  assert(purged.ok === true, 'K11 旧版清除世界仍按既有规则执行')
+  const v1AfterPurge = listWorlds()
+  assert(
+    'items' in v1AfterPurge &&
+      !v1AfterPurge.items.some((item) => item.worldId === worldId),
+    'K12 旧版索引中已没有该世界',
+  )
+  const purgeEntry = listAuthoritativeWorlds().items.find((item) => item.worldId === worldId)
+  assert(
+    purgeEntry !== undefined && purgeEntry.source === 'v3',
+    'K13 清除世界后仍能从正常入口发现该世界（v3 索引）',
+  )
+  const loadedAfterPurge = purgeEntry
+    ? loadAuthoritativeWorld(purgeEntry.worldId)
+    : null
+  assert(
+    loadedAfterPurge !== null &&
+      loadedAfterPurge.status === 'v3' &&
+      loadedAfterPurge.legacy !== null &&
+      loadedAfterPurge.legacy.totalLegacyPoints === 77,
+    'K14 清除世界后仍能进入并读取正确的 v3 遗产',
+  )
+
+  // 防回归：v3 遗产副本缺失时不得静默回落到旧版遗产
+  mock.removeItem(v3Keys.legacy)
+  const missing = loadAuthoritativeWorld(worldId)
+  assert(
+    missing.status === 'blocked' && missing.reason === 'legacy_missing',
+    'K15 v3 遗产副本缺失时明确 blocked，不静默回落到旧版遗产',
+  )
+}
+
+/* ============================================================
+ * L. 可验证并发提交
+ * ============================================================ */
+
+section('L. 可验证并发提交：A 最后一次读到空权威后 B 先提交')
+
+{
+  const worldId = 'world-race'
+  resetAll()
+  seedWorld(worldId, makeV2Save('run-race', 3))
+  const keys = worldSaveKeysV3(worldId)
+  let tabB: ReturnType<typeof commitV3> | null = null
+  let successPrimary: string | null = null
+  let successAuthority: string | null = null
+  let successLegacy: string | null = null
+  let successIndex: string | null = null
+  let fired = false
+  mock.faults = {
+    onBeforeGet: (key, count) => {
+      // A 的第 2 次读取 claim = 权威写入前的 claim 复检
+      if (fired || key !== keys.claim || count !== 1) return
+      fired = true
+      tabB = commitV3(worldId, { now: 400, migrationId: 'race-b' })
+      successPrimary = rawOf(keys.primary)
+      successAuthority = rawOf(keys.authority)
+      successLegacy = rawOf(keys.legacy)
+      successIndex = rawOf(WORLD_INDEX_V3_KEY)
+    },
+  }
+  const tabA = commitV3(worldId, { now: 400, migrationId: 'race-a' })
+  mock.faults = {}
+
+  assert(
+    tabB !== null && (tabB as ReturnType<typeof commitV3>).status === 'success',
+    'L1 标签页 B 在 A 最后一次读到空权威之后先完成提交（唯一成功方）',
+  )
+  assert(
+    tabA.status === 'blocked' &&
+      tabA.step === 'claim' &&
+      tabA.reason === 'concurrent_conflict',
+    'L2 A 继续时通过 claim 复检发现冲突并放弃（blocked/concurrent_conflict）',
+  )
+  const authorityL = readV3Authority(worldId)
+  assert(
+    authorityL.status === 'valid' && authorityL.record.migrationId === 'race-b',
+    'L3 最终只有一份权威记录（B 的）',
+  )
+  const loadedL = loadAuthoritativeSave(worldId)
+  assert(
+    loadedL.status === 'v3' &&
+      authorityL.status === 'valid' &&
+      rawChecksum(loadedL.raw) === authorityL.record.saveChecksum,
+    'L4 最终权威记录与可加载数据一致',
+  )
+  assert(
+    rawOf(keys.primary) === successPrimary &&
+      rawOf(keys.authority) === successAuthority &&
+      rawOf(keys.legacy) === successLegacy &&
+      rawOf(WORLD_INDEX_V3_KEY) === successIndex,
+    'L5 失败方（A）的清理没有误删成功方（B）的 v3 主档 / 权威 / 遗产 / 索引',
+  )
+  assert(
+    rawOf(keys.claim) === null && rawOf(keys.temp) === null,
+    'L6 并发结束后没有遗留提交声明与临时档',
+  )
+  const reloadL = loadAuthoritativeWorld(worldId)
+  assert(
+    reloadL.status === 'v3' && reloadL.save.runId === 'run-race',
+    'L7 并发结束后从正常入口仍可进入该世界',
+  )
+}
+
+/* ============================================================
+ * M. 冻结后失败、v2 又推进时的重试
+ * ============================================================ */
+
+section('M. 冻结后失败、v2 又推进：保留首次冻结、迁移较新进度、回退用重试基线')
+
+{
+  const worldId = 'world-freeze-retry'
+  resetAll()
+  seedWorld(worldId, makeV2Save('run-freeze-retry', 3))
+  const keys = worldSaveKeysV3(worldId)
+  const v2Keys = worldSaveKeys(worldId)
+  const firstV2Raw = rawOf(v2Keys.primary) as string
+
+  mock.faults = { failWriteKeys: new Set([keys.temp]) }
+  const failed = commitV3(worldId, { now: 500, migrationId: 'fr-1' })
+  mock.faults = {}
+  assert(
+    failed.status === 'error' && failed.step === 'temp_write',
+    'M1 首次升级在临时档阶段失败（首次冻结已写入）',
+  )
+  assert(
+    rawOf(keys.freeze) === firstV2Raw && readV3Authority(worldId).status === 'empty',
+    'M2 首次冻结保留原始 v2 字节，且未生成权威记录',
+  )
+
+  writeWorldSave(worldId, makeV2Save('run-freeze-retry', 8))
+  const advancedRaw = rawOf(v2Keys.primary) as string
+  const resumed = commitV3(worldId, { now: 510, migrationId: 'fr-2' })
+  assert(
+    resumed.status === 'success',
+    'M3 v2 推进后再次升级成功（freeze_conflict 不再是死锁）',
+  )
+  assert(rawOf(keys.freeze) === firstV2Raw, 'M4 首次冻结字节保持不变')
+  const retryFreeze = readV2FreezeRetry(worldId)
+  assert(
+    retryFreeze.status === 'valid' && retryFreeze.raw === advancedRaw,
+    'M5 重试基线记录最后有效的 v2 进度（第 8 天原始字节）',
+  )
+  const authorityM = readV3Authority(worldId)
+  assert(
+    authorityM.status === 'valid' &&
+      authorityM.record.migrationSourceChecksum === rawChecksum(advancedRaw) &&
+      authorityM.record.freezeChecksum !== authorityM.record.migrationSourceChecksum,
+    'M6 权威记录同时登记首次冻结与本次迁移来源（两者不同）',
+  )
+  const v3Loaded = loadAuthoritativeSave(worldId)
+  assert(
+    v3Loaded.status === 'v3' && v3Loaded.save.state.day === 8,
+    'M7 迁移的是较新进度（第 8 天），没有静默迁移较早的第 3 天',
+  )
+  const restored = restoreV2Backup(worldId)
+  assert(
+    restored.status === 'restored' && restored.baseline === 'retryFreeze',
+    'M8 回退优先使用重试基线',
+  )
+  assert(
+    rawOf(v2Keys.primary) === advancedRaw,
+    'M9 回退写回的是第 8 天 v2 原始字节，而不是首次冻结的第 3 天',
+  )
+  const resumedAfterRollback = commitV3(worldId, { now: 520, migrationId: 'fr-3' })
+  assert(
+    resumedAfterRollback.status === 'success' &&
+      loadAuthoritativeSave(worldId).status === 'v3',
+    'M10 回退后可从最后有效 v2 继续完成升级',
   )
 }
 
