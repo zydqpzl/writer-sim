@@ -2,9 +2,10 @@
  * P3-B1-B4 第一批：v3 持久化双标签页测试入口（仅测试）
  *
  * 该页面代表「新版」：只调用 `v3Authority` 的持久化切换 API，
- * 不加载正式 App。双标签页测试中的另一个标签页是真实的旧版 App（v2）。
+ * 不加载正式 App。双标签页测试中的另一个标签页是真实的旧版 App（v2）
+ * 或同一 harness 的第二个页面。
  *
- * 正式 App 未接入本模块；本文件不参与生产构建（Vite 只以 index.html 为入口）。
+ * 正式 App 未接入本模块；本文件不参与生产构建。
  */
 
 import {
@@ -17,9 +18,12 @@ import {
   readV3Authority,
   readWorldIndexV3,
   restoreV2Backup,
+  withV3PersistenceLock,
 } from '../save/v3Authority'
 import type { V3CommitOptions } from '../save/v3Authority'
 import { worldSaveKeys, worldSaveKeysV3 } from '../save/saveKeys'
+
+let holdRelease: (() => void) | null = null
 
 interface HarnessApi {
   commit: (worldId: string, options?: V3CommitOptions) => unknown
@@ -37,6 +41,13 @@ interface HarnessApi {
   index: () => unknown
   /** 重试冻结基线 */
   retryFreeze: (worldId: string) => unknown
+  /**
+   * 测试用：取得唯一的 v3 持久化排他锁并暂停，直到 release()。
+   * 返回 true 表示已持锁；false 表示锁已被其他标签页持有。
+   */
+  hold: () => Promise<boolean>
+  /** 测试用：释放 hold() 持有的锁 */
+  release: () => void
 }
 
 const api: HarnessApi = {
@@ -105,6 +116,26 @@ const api: HarnessApi = {
       }
     }
     return result
+  },
+  hold: () => {
+    let resolveStarted!: (held: boolean) => void
+    const started = new Promise<boolean>((resolve) => {
+      resolveStarted = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      holdRelease = resolve
+    })
+    void withV3PersistenceLock(async () => {
+      resolveStarted(true)
+      await gate
+    }).then((result) => {
+      if (!result.ok) resolveStarted(false)
+    })
+    return started
+  },
+  release: () => {
+    holdRelease?.()
+    holdRelease = null
   },
 }
 

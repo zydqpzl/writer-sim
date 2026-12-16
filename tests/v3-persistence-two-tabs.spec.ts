@@ -304,3 +304,111 @@ test('旧版结算与清除世界后，新版从正常世界入口仍可发现�
   await fresh.close()
   await oldOps.close()
 })
+
+test('真实双标签页：A 暂停时仍持有 Web Locks 排他锁，B 被拒绝；A 关闭后 B 可重试', async ({
+  context,
+}) => {
+  const worldA = 'pw-lock-a'
+  const worldB = 'pw-lock-b'
+
+  // 用真实 v2 存储模块播种两个世界（索引 + v2 存档 + 遗产）
+  const oldOps = await context.newPage()
+  await oldOps.goto('/harness/v2-old-ops.html')
+  await oldOps.waitForFunction(() => Boolean((window as any).__v2ops))
+  const seeded = await oldOps.evaluate(
+    (worlds) => (window as any).__v2ops.seedWorlds(worlds),
+    [
+      { worldId: worldA, name: '锁测试世界 A' },
+      { worldId: worldB, name: '锁测试世界 B' },
+    ],
+  )
+  expect(seeded.registryResult.status).toBe('success')
+  expect(seeded.written.every((item: { status: string }) => item.status === 'success')).toBe(true)
+
+  const pageA = await context.newPage()
+  const pageB = await context.newPage()
+  await pageA.goto('/harness/v3-persist.html')
+  await pageB.goto('/harness/v3-persist.html')
+  await pageA.waitForFunction(() => Boolean((window as any).__v3))
+  await pageB.waitForFunction(() => Boolean((window as any).__v3))
+
+  // A 暂停并持有唯一的 v3 持久化排他锁
+  expect(await pageA.evaluate(() => (window as any).__v3.hold())).toBe(true)
+
+  // B 的升级被明确拒绝，且没有写入权威记录
+  const denied = await pageB.evaluate(
+    (worldId) => (window as any).__v3.commit(worldId, { now: 100, migrationId: 'pw-b-1' }),
+    worldB,
+  )
+  expect(denied.status, JSON.stringify(denied)).toBe('blocked')
+  expect(denied.reason).toBe('lock_held')
+  const authorityBWhileHeld = await pageB.evaluate(
+    (worldId) => (window as any).__v3.authority(worldId),
+    worldB,
+  )
+  expect(authorityBWhileHeld.status).toBe('empty')
+
+  // A 释放后 B 重试成功
+  await pageA.evaluate(() => (window as any).__v3.release())
+  const committedB = await pageB.evaluate(
+    (worldId) => (window as any).__v3.commit(worldId, { now: 110, migrationId: 'pw-b-2' }),
+    worldB,
+  )
+  expect(committedB.status, JSON.stringify(committedB)).toBe('success')
+
+  // A 升级另一个世界：共享索引登记串行，两个世界都保留且不串档
+  const committedA = await pageA.evaluate(
+    (worldId) => (window as any).__v3.commit(worldId, { now: 120, migrationId: 'pw-a-1' }),
+    worldA,
+  )
+  expect(committedA.status, JSON.stringify(committedA)).toBe('success')
+
+  const indexAfter = await pageB.evaluate(() => (window as any).__v3.index())
+  expect(indexAfter.status).toBe('valid')
+  const indexedIds = indexAfter.index.worlds.map((entry: { worldId: string }) => entry.worldId)
+  expect(indexedIds).toContain(worldA)
+  expect(indexedIds).toContain(worldB)
+
+  const loadedA = await pageB.evaluate(
+    (worldId) => (window as any).__v3.loadWorld(worldId),
+    worldA,
+  )
+  const loadedB = await pageB.evaluate(
+    (worldId) => (window as any).__v3.loadWorld(worldId),
+    worldB,
+  )
+  expect(loadedA.status).toBe('v3')
+  expect(loadedA.runId).toBe(`run-${worldA}`)
+  expect(loadedB.status).toBe('v3')
+  expect(loadedB.runId).toBe(`run-${worldB}`)
+
+  // A 再次持锁后直接关闭页面：浏览器释放 Web Lock，B 可重试回退
+  expect(await pageA.evaluate(() => (window as any).__v3.hold())).toBe(true)
+  await pageA.close()
+
+  await expect
+    .poll(
+      async () => {
+        const result = await pageB.evaluate(
+          (worldId) => (window as any).__v3.restoreV2(worldId),
+          worldB,
+        )
+        return result.status
+      },
+      { timeout: 15000, message: 'A 页面关闭后浏览器应释放排他锁，B 可重试回退' },
+    )
+    .toBe('restored')
+
+  const authorityAfterRestore = await pageB.evaluate(
+    (worldId) => (window as any).__v3.authority(worldId),
+    worldB,
+  )
+  expect(authorityAfterRestore.status).toBe('empty')
+
+  // Web Locks 不写入 localStorage：不存在任何锁 key
+  const allRaw = await pageB.evaluate(() => (window as any).__v3.rawAll())
+  expect(Object.keys(allRaw).some((key) => key.endsWith('-save-v3-lock'))).toBe(false)
+
+  await pageB.close()
+  await oldOps.close()
+})

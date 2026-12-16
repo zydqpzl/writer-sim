@@ -134,11 +134,6 @@ export interface WorldSaveKeysV3 {
   temp: string
   /** v3 权威标记 key：写入成功即 v3 成为权威版本 */
   authority: string
-  /**
-   * 操作租约锁 key：升级 / 回退 / 清理重试的跨标签页串行化。
-   * 覆盖「读取权威与备份基线 → 提交 → 清理」全过程，而非只在写入前复查。
-   */
-  lock: string
   /** 回退残留登记 key：清理重试只处理该次回退自己留下的残留 */
   rollback: string
   /** v3 独占遗产副本：升级后遗产的唯一权威来源 */
@@ -174,7 +169,6 @@ export function worldSaveKeysV3(worldId: string): WorldSaveKeysV3 {
     primary: `${base}-save-v3`,
     temp: `${base}-save-v3.tmp`,
     authority: `${base}-save-v3-authority`,
-    lock: `${base}-save-v3-lock`,
     rollback: `${base}-save-v3-rollback`,
     legacy: `${base}-legacy-v3`,
     legacyTemp: `${base}-legacy-v3.tmp`,
@@ -199,14 +193,6 @@ export const WORLD_INDEX_V3_KEY = 'freelancer-survival-worlds-v3'
 
 /** v3 世界索引临时 key（两步写入保护） */
 export const WORLD_INDEX_V3_TEMP_KEY = 'freelancer-survival-worlds-v3.tmp'
-
-/**
- * v3 世界索引的跨标签页写锁 key。
- *
- * 索引是共享登记：两个不同世界并发升级时，读改写必须串行，
- * 否则后写者会覆盖先写者的登记。该锁只保护索引写入，不阻塞只读列举。
- */
-export const WORLD_INDEX_V3_LOCK_KEY = 'freelancer-survival-worlds-v3-lock'
 
 // ---------------------------------------------------------------------------
 // 旧存档迁移（目标 ID 与进度标记分别设计）

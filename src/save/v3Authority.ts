@@ -23,12 +23,12 @@
  *   并登记到 v3 世界索引（`freelancer-survival-worlds-v3`）。升级后：
  *   存档只认 v3 主档，遗产只认 v3 副本，世界发现只认 v3 索引；
  *   旧版标签页继续改自己的 v2 key 或清除世界，都不会让世界从新版入口消失。
- * - 跨标签页串行化：升级 / 回退 / 清理重试共用同一把操作租约锁
- *   （`-save-v3-lock`，owner nonce + expiresAt）。锁在「读取权威与备份基线」
- *   之前获取，直到「提交 + 清理」结束才释放；锁被他人持有时直接拒绝切换，
- *   不做任何写入。锁过期后可被接管，避免崩溃留下的锁永久阻塞。
- *   共享世界索引的读改写另有全局锁（`freelancer-survival-worlds-v3-lock`），
- *   防止两个不同世界并发升级时互相覆盖登记。
+ * - 跨标签页串行化：升级 / 回退 / 清理重试 / 共享索引写入共用**同一把同源
+ *   v3 持久化排他锁**（Web Locks，`freelancer-survival-v3-persistence`）。
+ *   锁在「读取权威与备份基线」之前获取，直到「提交 + 清理」结束才释放；
+ *   锁被他人持有或环境不支持时明确拒绝 v3 写操作，绝不回退到
+ *   localStorage 的 get→set→get 租约。页面关闭时浏览器自动释放锁，
+ *   其他标签页可直接重试。
  * - 回退残留登记：撤销权威成功但 v3 清理失败时，把本次回退的残留校验和写入
  *   `-save-v3-rollback`。清理重试只删除与该登记字节一致的残留，
  *   不重写当前 v2 主档，也不会删除后来重新升级产生的数据；
@@ -49,7 +49,6 @@ import {
   assertValidWorldId,
   WORLD_INDEX_V3_KEY,
   WORLD_INDEX_V3_TEMP_KEY,
-  WORLD_INDEX_V3_LOCK_KEY,
 } from './saveKeys'
 import type { WorldSaveKeysV3 } from './saveKeys'
 import { deserializeSave } from './saveSerializer'
@@ -68,12 +67,6 @@ export const V3_AUTHORITY_SCHEMA_VERSION = 1 as const
 
 /** 冻结备份来源信息的信封版本 */
 export const V2_FREEZE_META_SCHEMA_VERSION = 1 as const
-
-/** 操作租约锁信封版本 */
-export const V3_LOCK_SCHEMA_VERSION = 1 as const
-
-/** 租约时长：超过后视为持有方已中断，允许其他标签页接管 */
-export const V3_LOCK_LEASE_MS = 30_000 as const
 
 /** 回退残留登记信封版本 */
 export const V3_ROLLBACK_SCHEMA_VERSION = 1 as const
@@ -351,136 +344,94 @@ export function readV2FreezeRetry(worldId: string): V2FreezeReadResult {
 }
 
 /* ============================================================
- * 操作租约锁：跨标签页串行化升级 / 回退 / 清理
+ * 同源 v3 持久化排他锁（Web Locks）
  * ============================================================ */
 
-interface V3LockRecord {
-  schemaVersion: typeof V3_LOCK_SCHEMA_VERSION
-  /** 锁的用途标识（commit / restore / index），仅用于排障 */
-  scope: string
-  /** 世界 ID；全局共享锁使用 '*' */
-  worldId: string
-  owner: string
-  acquiredAt: number
-  expiresAt: number
+/**
+ * 唯一的 v3 持久化排他锁名。
+ *
+ * 升级、回退、回退残留清理、共享世界登记写入全部使用这一把同源锁：
+ * - 从读取权威记录与备份基线之前开始持有，直到所有提交与清理结束才释放；
+ * - 锁不可用（被其他标签页持有 / 当前环境没有 Web Locks）时，
+ *   调用方**明确拒绝** v3 写操作，不回退到 localStorage 的 get→set→get 租约；
+ * - 未来正式 v3 保存也必须经由 `withV3PersistenceLock` 这一入口。
+ */
+export const V3_PERSISTENCE_LOCK_NAME = 'freelancer-survival-v3-persistence'
+
+/** Web Locks 的最小适配层（测试可注入等价实现） */
+export interface V3LockGateway {
+  request<T>(
+    name: string,
+    options: { ifAvailable: boolean },
+    callback: (lock: unknown) => T | Promise<T>,
+  ): Promise<T>
 }
 
-export type LockAcquireResult =
-  | {
-      ok: true
-      owner: string
-      /** true = 接管了过期或损坏的旧锁 */
-      takeover: boolean
-      warnings: string[]
-    }
+function resolveDefaultLockGateway(): V3LockGateway | null {
+  if (typeof navigator === 'undefined') return null
+  const locks = (navigator as Navigator & { locks?: LockManager }).locks
+  if (locks === undefined || typeof locks.request !== 'function') return null
+  return {
+    request: <T>(
+      name: string,
+      options: { ifAvailable: boolean },
+      callback: (lock: unknown) => T | Promise<T>,
+    ) =>
+      locks.request(name, options, (lock) => Promise.resolve(callback(lock))) as Promise<T>,
+  }
+}
+
+let lockGateway: V3LockGateway | null = resolveDefaultLockGateway()
+
+/** 测试用：注入等价的锁实现；传 null 可模拟不支持 Web Locks 的环境 */
+export function setV3LockGatewayForTest(gateway: V3LockGateway | null): void {
+  lockGateway = gateway
+}
+
+export type V3LockedRunResult<T> =
+  | { ok: true; value: T }
   | {
       ok: false
-      reason: 'lock_held' | 'lock_read_error' | 'lock_write_error' | 'lock_lost'
+      reason: 'lock_held' | 'locks_unavailable'
       error: string
     }
 
-function makeNonce(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-function parseLock(raw: string): V3LockRecord | null {
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (
-      !isPlainObject(parsed) ||
-      typeof parsed.owner !== 'string' ||
-      !isFiniteNumber(parsed.expiresAt)
-    ) {
-      return null
-    }
-    return parsed as unknown as V3LockRecord
-  } catch {
-    return null
-  }
-}
-
 /**
- * 获取租约锁。
+ * 在唯一的同源 v3 持久化排他锁内执行任务。
  *
- * 浏览器同一时刻只有一个标签页在跑同步代码，`getItem → setItem → getItem`
- * 之间不会被本标签页的其它逻辑插入，因此「读旧锁 → 写新锁 → 读回验证 owner」
- * 足以构成可验证的互斥：持有有效租约的标签页会让其他标签页直接失败。
+ * 使用 `ifAvailable: true`：锁被占用时立即返回 `lock_held`，
+ * 不做任何 v3 写入，也不等待到超时。任务抛错时会释放锁（Web Locks 保证）。
  */
-function acquireLease(
-  lockKey: string,
-  scope: string,
-  worldId: string,
-  now: number,
-): LockAcquireResult {
-  const warnings: string[] = []
-  const current = readRaw(lockKey)
-  if (!current.ok) {
-    return { ok: false, reason: 'lock_read_error', error: current.error }
-  }
-
-  let takeover = false
-  if (current.value !== null) {
-    const held = parseLock(current.value)
-    if (held !== null && held.expiresAt > now) {
-      return {
-        ok: false,
-        reason: 'lock_held',
-        error: `该世界正被另一个标签页操作（持有至 ${new Date(held.expiresAt).toISOString()}），本次操作放弃`,
-      }
-    }
-    takeover = true
-    if (held === null) {
-      warnings.push('发现无法解析的旧操作锁，已按过期处理并接管')
-    } else {
-      warnings.push('接管了已过期的操作锁')
-    }
-  }
-
-  const owner = makeNonce()
-  const record: V3LockRecord = {
-    schemaVersion: V3_LOCK_SCHEMA_VERSION,
-    scope,
-    worldId,
-    owner,
-    acquiredAt: now,
-    expiresAt: now + V3_LOCK_LEASE_MS,
-  }
-  const writeErr = writeRaw(lockKey, JSON.stringify(record))
-  if (writeErr) {
-    return { ok: false, reason: 'lock_write_error', error: writeErr }
-  }
-  const readBack = readRaw(lockKey)
-  if (!readBack.ok) {
-    return { ok: false, reason: 'lock_read_error', error: readBack.error }
-  }
-  const confirmed = readBack.value === null ? null : parseLock(readBack.value)
-  if (confirmed === null || confirmed.owner !== owner) {
+export async function withV3PersistenceLock<T>(
+  task: () => T | Promise<T>,
+): Promise<V3LockedRunResult<T>> {
+  const gateway = lockGateway
+  if (gateway === null) {
     return {
       ok: false,
-      reason: 'lock_lost',
-      error: '操作锁在获取后被其他标签页接管，本次操作放弃',
+      reason: 'locks_unavailable',
+      error: '当前环境不支持 Web Locks，已拒绝 v3 写操作（不回退到 localStorage 租约）',
     }
   }
-  return { ok: true, owner, takeover, warnings }
-}
 
-/** 释放自己的租约；锁已被接管时保持原样并报告 */
-function releaseLease(lockKey: string, owner: string): string | null {
-  const current = readRaw(lockKey)
-  if (!current.ok) return current.error
-  if (current.value === null) return null
-  const held = parseLock(current.value)
-  if (held === null || held.owner !== owner) {
-    return '操作锁已被其他标签页接管，未删除对方的锁'
+  const outcome = await gateway.request<{ granted: boolean; value?: T }>(
+    V3_PERSISTENCE_LOCK_NAME,
+    { ifAvailable: true },
+    async (lock) => {
+      if (lock === null) return { granted: false }
+      const value = await task()
+      return { granted: true, value }
+    },
+  )
+
+  if (!outcome.granted) {
+    return {
+      ok: false,
+      reason: 'lock_held',
+      error: '另一个标签页正在执行 v3 持久化操作，本次 v3 写操作被拒绝',
+    }
   }
-  return removeKey(lockKey)
-}
-
-function isLeaseOwned(lockKey: string, owner: string): boolean {
-  const current = readRaw(lockKey)
-  if (!current.ok || current.value === null) return false
-  const held = parseLock(current.value)
-  return held !== null && held.owner === owner
+  return { ok: true, value: outcome.value as T }
 }
 
 /* ============================================================
@@ -597,23 +548,28 @@ export function readWorldIndexV3(): WorldIndexV3ReadResult {
 /**
  * 把世界登记到 v3 索引（幂等）。
  *
- * 索引是跨世界共享的登记：整个「读索引 → 改 → 写回」必须持有全局索引锁，
- * 否则两个不同世界并发升级时，后写者会用旧快照覆盖先写者的登记。
- * 锁不可用时返回错误，调用方应在写入权威记录之前中止。
+ * 索引是跨世界共享的登记，整个「读索引 → 改 → 写回」都在唯一的
+ * v3 持久化排他锁内执行，因此两个不同世界并发升级时不会互相覆盖登记。
+ * 锁不可用时明确拒绝，不写索引。
+ *
+ * 说明：提交流程已持有该锁，内部直接调用 `registerWorldInIndexV3Locked`，
+ * 避免对同一把 Web Lock 重入。
  */
-export function registerWorldInIndexV3(worldId: string, now: number): string | null {
+export async function registerWorldInIndexV3(
+  worldId: string,
+  now: number,
+): Promise<{ ok: true } | { ok: false; reason: string; error: string }> {
   assertValidWorldId(worldId)
-  const lock = acquireLease(WORLD_INDEX_V3_LOCK_KEY, 'index', '*', now)
-  if (!lock.ok) {
-    return `v3 世界索引无法写入（${lock.reason}）：${lock.error}`
+  const locked = await withV3PersistenceLock(() =>
+    registerWorldInIndexV3Locked(worldId, now),
+  )
+  if (!locked.ok) {
+    return { ok: false, reason: locked.reason, error: locked.error }
   }
-  const error = registerWorldInIndexV3Locked(worldId, now)
-  const releaseErr = releaseLease(WORLD_INDEX_V3_LOCK_KEY, lock.owner)
-  if (error !== null) return error
-  if (releaseErr !== null) {
-    return `v3 世界索引锁释放失败：${releaseErr}`
+  if (locked.value !== null) {
+    return { ok: false, reason: 'index_write_failed', error: locked.value }
   }
-  return null
+  return { ok: true }
 }
 
 function registerWorldInIndexV3Locked(worldId: string, now: number): string | null {
@@ -1198,37 +1154,29 @@ function copyLegacyToV3(
  *     = **v3 成为权威版本的唯一标志**；
  * 10. cleanup：删除 v3 临时档与旧回退残留登记（失败只产生警告，不回滚权威）。
  *
- * 并发语义（本批修正）：
- * - 整个过程在**操作租约锁**内执行：锁在读取权威记录与备份基线之前获取，
- *   直到提交与清理全部结束才释放。其他标签页在锁有效期内直接得到
- *   blocked/lock_held，不产生任何写入；
- * - 不再依赖「写入前再复查 claim」：互斥由锁保证，锁记录本身带 owner 与过期时间，
- *   过期锁可被接管，避免崩溃留下的锁永久阻塞。
+ * 并发语义：
+ * - 整个过程在唯一的**同源 v3 持久化排他锁**（Web Locks）内执行：
+ *   锁在读取权威记录与备份基线之前获取，直到提交与清理全部结束才释放；
+ * - 锁不可用时明确返回 blocked/lock_held（或 locks_unavailable），
+ *   不产生任何写入，也不回退到 localStorage 租约。
  */
-export function commitV3(
+export async function commitV3(
   worldId: string,
   options: V3CommitOptions = {},
-): V3CommitResult {
+): Promise<V3CommitResult> {
   assertValidWorldId(worldId)
-  const keys = worldSaveKeysV3(worldId)
   const now = options.now ?? Date.now()
-  const lock = acquireLease(keys.lock, 'commit', worldId, now)
-  if (!lock.ok) {
+  const locked = await withV3PersistenceLock(() => commitV3Locked(worldId, options, now))
+  if (!locked.ok) {
     return {
       status: 'blocked',
       step: 'lock',
-      reason: lock.reason,
-      error: lock.error,
+      reason: locked.reason,
+      error: locked.error,
       warnings: [],
     }
   }
-  const result = commitV3Locked(worldId, options, now)
-  result.warnings.unshift(...lock.warnings)
-  const releaseErr = releaseLease(keys.lock, lock.owner)
-  if (releaseErr !== null) {
-    result.warnings.push(`操作锁释放失败，租约到期后可被接管：${releaseErr}`)
-  }
-  return result
+  return locked.value
 }
 
 function commitV3Locked(
@@ -1445,8 +1393,8 @@ function commitV3Locked(
     return failWith('error', 'legacy_copy', 'legacy_copy_failed', legacyCopy.error)
   }
 
-  // 9. 世界索引：登记到 v3 索引（幂等）
-  const indexErr = registerWorldInIndexV3(worldId, now)
+  // 9. 世界索引：在同一把锁内登记到 v3 索引（幂等）
+  const indexErr = registerWorldInIndexV3Locked(worldId, now)
   if (indexErr !== null) {
     return failWith('error', 'index_register', 'index_register_failed', indexErr)
   }
@@ -1720,30 +1668,18 @@ function retryCleanupResidue(worldId: string): V2RestoreResult {
  *
  * 会丢失的 v3 进度：所选基线之后产生的全部 v3 变更（日期推进、平台生态、日志等）。
  */
-export function restoreV2Backup(worldId: string): V2RestoreResult {
+export async function restoreV2Backup(worldId: string): Promise<V2RestoreResult> {
   assertValidWorldId(worldId)
-  const keys = worldSaveKeysV3(worldId)
-  const now = Date.now()
-  const lock = acquireLease(keys.lock, 'restore', worldId, now)
-  if (!lock.ok) {
-    return { status: 'blocked', reason: lock.reason, error: lock.error }
+  const locked = await withV3PersistenceLock(() =>
+    restoreV2BackupLocked(worldId, Date.now()),
+  )
+  if (!locked.ok) {
+    return { status: 'blocked', reason: locked.reason, error: locked.error }
   }
-  const result = restoreV2BackupLocked(worldId, now, lock.owner)
-  if (result.status === 'restored') {
-    result.warnings.unshift(...lock.warnings)
-  }
-  const releaseErr = releaseLease(keys.lock, lock.owner)
-  if (releaseErr !== null && result.status === 'restored') {
-    result.warnings.push(`操作锁释放失败，租约到期后可被接管：${releaseErr}`)
-  }
-  return result
+  return locked.value
 }
 
-function restoreV2BackupLocked(
-  worldId: string,
-  now: number,
-  lockOwner: string,
-): V2RestoreResult {
+function restoreV2BackupLocked(worldId: string, now: number): V2RestoreResult {
   const keys = worldSaveKeysV3(worldId)
 
   const authority = readV3Authority(worldId)
@@ -1782,17 +1718,13 @@ function restoreV2BackupLocked(
     return { status: 'blocked', reason: writeBack.reason, error: writeBack.error }
   }
 
-  // CAS：权威原始字节必须与开始时完全一致，且租约仍属于自己
+  // CAS：权威原始字节必须与开始时完全一致（排他锁已保证无并发回退）
   const cas = readV3Authority(worldId)
-  if (
-    cas.status !== 'valid' ||
-    cas.raw !== authority.raw ||
-    !isLeaseOwned(keys.lock, lockOwner)
-  ) {
+  if (cas.status !== 'valid' || cas.raw !== authority.raw) {
     return {
       status: 'blocked',
       reason: 'concurrent_conflict',
-      error: '权威记录或操作锁已变化，本次回退放弃（未撤销权威、未删除 v3 数据）',
+      error: '权威记录已变化，本次回退放弃（未撤销权威、未删除 v3 数据）',
     }
   }
 
