@@ -113,6 +113,59 @@ export function worldSaveKeys(worldId: string): WorldSaveKeys {
 }
 
 // ---------------------------------------------------------------------------
+// v3 持久化 key（P3-B1-B4 第一批：与 v2 key 物理隔离）
+// ---------------------------------------------------------------------------
+
+/**
+ * v3 持久化 key 组。
+ *
+ * 设计约束（P3-B1-B4 第一批）：
+ * - 与 `worldSaveKeys` 的四个 v2 key 完全不相交：旧版构建只会读写
+ *   `-save-v1` / `-save-v1.tmp` / `-legacy-v1` / `-legacy-v1.tmp`，
+ *   因此旧标签页的自动保存、重开、结算、删档都不可能覆盖或删除 v3 数据；
+ * - 权威标记（authority）单独成 key：它的写入成功才代表 v3 成为权威版本；
+ * - 冻结备份（freeze）保存**首次持久化时实际来源 key 的原始字节**（字符串原样），
+ *   另存一份 meta 记录来源 key / 来源类型 / 长度 / 校验和；冻结后不再覆盖。
+ */
+export interface WorldSaveKeysV3 {
+  /** v3 人生存档主 key */
+  primary: string
+  /** v3 人生存档临时 key（两步写入保护） */
+  temp: string
+  /** v3 权威标记 key：写入成功即 v3 成为权威版本 */
+  authority: string
+  /** v2 原始字节冻结备份 key（内容是原始字符串，不是重新序列化的对象） */
+  freeze: string
+  /** 冻结备份临时 key（两步写入保护） */
+  freezeTemp: string
+  /** 冻结备份来源信息 key */
+  freezeMeta: string
+  /** 冻结备份来源信息临时 key */
+  freezeMetaTemp: string
+}
+
+/**
+ * 生成指定世界的 v3 key 组。
+ *
+ * 与 v2 key 组（worldSaveKeys）零交集，且同一 worldId 多次调用结果一致。
+ * 注意：v3 不改变 LegacyProfile 结构，遗产仍存放在 v2 的 `-legacy-v1`；
+ * 权威记录里只登记该 key 与当时的原始校验和，用于回退校验，不复制第二份遗产。
+ */
+export function worldSaveKeysV3(worldId: string): WorldSaveKeysV3 {
+  assertValidWorldId(worldId)
+  const base = `freelancer-survival-world-${worldId}`
+  return {
+    primary: `${base}-save-v3`,
+    temp: `${base}-save-v3.tmp`,
+    authority: `${base}-save-v3-authority`,
+    freeze: `${base}-save-v2-freeze`,
+    freezeTemp: `${base}-save-v2-freeze.tmp`,
+    freezeMeta: `${base}-save-v2-freeze.meta`,
+    freezeMetaTemp: `${base}-save-v2-freeze.meta.tmp`,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 旧存档迁移（目标 ID 与进度标记分别设计）
 // ---------------------------------------------------------------------------
 

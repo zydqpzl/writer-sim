@@ -40,3 +40,6 @@ export * from './saveMigration'
 // W1-D2 世界创建模块：仅追加导出
 export * from './newRunSnapshot'
 export * from './worldCreation'
+
+// P3-B1-B4 第一批：v3 持久化切换与回退保护（不接入正式 App）
+export * from './v3Authority'
