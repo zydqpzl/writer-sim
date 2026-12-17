@@ -78,12 +78,14 @@ interface HarnessApi {
     profile: LegacyProfile,
     failAt: 'legacy_write' | 'authority_write',
   ) => unknown
-  /** 重开整单操作（锁内核对 worldId / runId / 提交版本） */
+  /** 重开整单操作（锁内核对 worldId / runId / 提交版本；carryCardIds = 新局已接收的携带卡） */
   restartRun: (
     worldId: string,
     baseRevision: number,
     baseRunId: string | null,
     legacy: LegacyProfile | null,
+    carryCardIds?: string[],
+    failAt?: 'legacy_write' | 'authority_write',
   ) => unknown
   /** 结算整单操作（锁内核对 worldId / runId / 提交版本） */
   settleRun: (
@@ -91,6 +93,7 @@ interface HarnessApi {
     baseRevision: number,
     baseRunId: string | null,
     legacy: LegacyProfile,
+    failAt?: 'legacy_write' | 'authority_write',
   ) => unknown
   /** 读取 v3 独占遗产 */
   legacy: (worldId: string) => unknown
@@ -212,10 +215,10 @@ const api: HarnessApi = {
   writeLegacy: (worldId, profile) => writeV3Legacy(worldId, profile),
   writeLegacyWithFault: (worldId, profile, failAt) =>
     writeV3Legacy(worldId, profile, { failAt }),
-  restartRun: (worldId, baseRevision, baseRunId, legacy) =>
-    restartV3Run(worldId, { baseRevision, baseRunId, legacy }),
-  settleRun: (worldId, baseRevision, baseRunId, legacy) =>
-    settleV3Run(worldId, { baseRevision, baseRunId, legacy }),
+  restartRun: (worldId, baseRevision, baseRunId, legacy, carryCardIds, failAt) =>
+    restartV3Run(worldId, { baseRevision, baseRunId, legacy, carryCardIds, failAt }),
+  settleRun: (worldId, baseRevision, baseRunId, legacy, failAt) =>
+    settleV3Run(worldId, { baseRevision, baseRunId, legacy, failAt }),
   legacy: (worldId) => {
     const result = readV3Legacy(worldId)
     if (result.status !== 'ok') return result

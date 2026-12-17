@@ -123,6 +123,11 @@ export type V3BootResult =
       worldId: string
       legacy: LegacyProfile
       revision: number
+      /**
+       * 重开时已被消耗、但新局首份存档尚未落地的携带卡（权威记录登记）。
+       * 调用方必须把它们重新并入新局可携带卡列表，否则关闭页面会丢卡。
+       */
+      pendingCarryCardIds: string[]
     }
   | {
       status: 'v3_blocked'
@@ -334,6 +339,7 @@ function resolveWorldV3(worldId: string): V3BootResult {
       worldId,
       legacy: legacy.profile,
       revision: save.revision,
+      pendingCarryCardIds: authority.record.pendingCarryCardIds ?? [],
     }
   }
 
@@ -345,6 +351,7 @@ function resolveWorldV3(worldId: string): V3BootResult {
       worldId,
       legacy: legacy.profile,
       revision: save.revision,
+      pendingCarryCardIds: authority.record.pendingCarryCardIds ?? [],
     }
   }
 
@@ -511,6 +518,7 @@ export async function createV3World(
       saveRunId: null,
       prevSaveChecksum: null,
       prevSaveBytes: null,
+      pendingCarryCardIds: null,
       committedAt: now,
       legacyKey: worldSaveKeys(worldId).legacy,
       legacySource: 'none',

@@ -13,7 +13,11 @@
  * G. 新建 v3 世界：独立创建路径（无任何 v2 主档 / 遗产 / 旧版登记）、可发现、可进入；
  * H. 升级入口：回读成功才算可进入；旧版标签页改写或删档不影响 v3；
  * I. 主档被外部篡改：阻断且不回落到 v2；
- * J. A→B→A：两个 v3 世界互不串档，当前指针写在 v3 索引。
+ * J. A→B→A：两个 v3 世界互不串档，当前指针写在 v3 索引；
+ * K. 统一已提交基线：失败恢复后读档与保存使用同一判定；
+ * L. 遗产提交可恢复：失败后读取回到上一份已提交遗产；
+ * M. 重开 / 结算：整单锁内校验、失败重试不重复发卡 / 发奖；
+ * N. 单提交点：候选遗产已写入而权威未提交时的失败、提交成功后旧页面重试、携带卡可恢复。
  */
 
 import {
@@ -34,7 +38,7 @@ import {
   rawChecksum,
   withV3PersistenceLock,
 } from './v3Authority'
-import type { V3LockGateway } from './v3Authority'
+import type { V3AuthorityRecord, V3LockGateway } from './v3Authority'
 import {
   clearV3Save,
   commitV3Save,
@@ -265,6 +269,12 @@ function authoritativeV3Snapshot(worldId: string): Record<string, string | null>
 function revisionOf(worldId: string): number {
   const authority = readV3Authority(worldId)
   return authority.status === 'valid' ? authority.record.saveRevision : -1
+}
+
+/** 读取权威记录（不可用时返回 null） */
+function authorityRecord(worldId: string): V3AuthorityRecord | null {
+  const authority = readV3Authority(worldId)
+  return authority.status === 'valid' ? authority.record : null
 }
 
 async function main(): Promise<void> {
@@ -914,8 +924,8 @@ async function main(): Promise<void> {
     failAt: 'authority_write',
   })
   assert(
-    failedRestart.status === 'blocked' && failedRestart.step === 'legacy_write',
-    'M5 重开时遗产提交点失败 → 操作被阻断',
+    failedRestart.status === 'blocked' && failedRestart.step === 'commit',
+    'M5 重开时权威记录提交失败 → 操作被阻断',
   )
   assert(
     sameSnapshot(authoritativeV3Snapshot(WORLD_A), authoritativeBaseline),
@@ -972,8 +982,8 @@ async function main(): Promise<void> {
     failAt: 'authority_write',
   })
   assert(
-    failedSettle.status === 'blocked' && failedSettle.step === 'legacy_write',
-    'M13 结算时遗产提交点失败 → 操作被阻断',
+    failedSettle.status === 'blocked' && failedSettle.step === 'commit',
+    'M13 结算时权威记录提交失败 → 操作被阻断',
   )
   const legacyAfterSettleFail = readV3Legacy(WORLD_A)
   assert(
@@ -1012,6 +1022,236 @@ async function main(): Promise<void> {
     legacyAfterRepeat.status === 'ok' &&
       legacyAfterRepeat.profile.totalLegacyPoints === 12,
     'M20 重复结算不重复发放',
+  )
+
+  /* ============================================================
+   * N. 单提交点：候选遗产已写入而权威未提交、提交成功后旧页面重试、携带卡可恢复
+   * ============================================================ */
+  section('N. 单提交点：候选遗产 / 权威记录之间的失败、旧页面重试、携带卡可恢复')
+
+  resetAll()
+  const seededN = await upgrade(WORLD_A)
+  const nodeKeys = worldSaveKeysV3(WORLD_A)
+  const cardProfileN = {
+    ...createDefaultLegacyProfile(),
+    keptCardIds: ['card-1'],
+    totalLegacyPoints: 60,
+    totalRuns: 1,
+  }
+  const cardLegacyN = await writeV3Legacy(WORLD_A, cardProfileN)
+  assert(cardLegacyN.status === 'success', 'N0 已提交一份带携带卡的遗产')
+  const committedLegacyRaw = mock.getItem(nodeKeys.legacy)
+  const baselineSaveN = readV3Save(WORLD_A)
+  const consumedN = { ...cardProfileN, keptCardIds: [] }
+  const nBase = { baseRevision: 0, baseRunId: seededN.runId }
+
+  // N.1 重开：候选遗产已写入、权威记录尚未提交时失败
+  const restartStagedFail = await restartV3Run(WORLD_A, {
+    ...nBase,
+    legacy: consumedN,
+    carryCardIds: ['card-1'],
+    failAt: 'authority_write',
+  })
+  assert(
+    restartStagedFail.status === 'blocked' && restartStagedFail.step === 'commit',
+    'N1 重开：候选遗产已写入而权威记录提交失败 → 操作被阻断',
+  )
+  assert(
+    mock.getItem(nodeKeys.legacy) !== committedLegacyRaw,
+    'N2 候选遗产确实写入了副本（未提交内容已落地）',
+  )
+  assert(
+    mock.getItem(nodeKeys.legacyPrev) === committedLegacyRaw,
+    'N3 上一份已提交遗产保存在 -legacy-v3.prev',
+  )
+  const saveAfterRestartFailN = readV3Save(WORLD_A)
+  assert(
+    saveAfterRestartFailN.status === 'ok' &&
+      baselineSaveN.status === 'ok' &&
+      saveAfterRestartFailN.raw === baselineSaveN.raw &&
+      saveAfterRestartFailN.revision === 0,
+    'N4 刷新仍读取旧存局（字节与提交版本都不变）',
+  )
+  const legacyAfterRestartFailN = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterRestartFailN.status === 'ok' &&
+      legacyAfterRestartFailN.recoveredFrom === 'prev' &&
+      legacyAfterRestartFailN.profile.keptCardIds.length === 1,
+    'N5 刷新仍读取旧遗产（携带卡未被消耗）',
+  )
+  const bootAfterRestartFailN = resolveV3Boot()
+  assert(
+    bootAfterRestartFailN.status === 'v3_restored' &&
+      bootAfterRestartFailN.legacyRecoveredFrom === 'prev' &&
+      bootAfterRestartFailN.legacy.totalLegacyPoints === 60,
+    'N6 启动解析进入旧局并恢复旧遗产（不阻断）',
+  )
+  const recordAfterRestartFailN = authorityRecord(WORLD_A)
+  assert(
+    recordAfterRestartFailN !== null && recordAfterRestartFailN.pendingCarryCardIds === null,
+    'N7 失败提交没有登记待接收携带卡',
+  )
+
+  // N.2 结算：候选遗产已写入、权威记录尚未提交时失败
+  const awardN = {
+    ...createDefaultLegacyProfile(),
+    totalLegacyPoints: 160,
+    totalRuns: 2,
+    settledRunIds: [seededN.runId],
+  }
+  const settleStagedFail = await settleV3Run(WORLD_A, {
+    ...nBase,
+    legacy: awardN,
+    failAt: 'authority_write',
+  })
+  assert(
+    settleStagedFail.status === 'blocked' && settleStagedFail.step === 'commit',
+    'N8 结算：候选遗产已写入而权威记录提交失败 → 操作被阻断',
+  )
+  const legacyAfterSettleFailN = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterSettleFailN.status === 'ok' &&
+      legacyAfterSettleFailN.profile.totalLegacyPoints === 60 &&
+      legacyAfterSettleFailN.profile.settledRunIds.length === 0,
+    'N9 回响未发放、本局未标记为已结算',
+  )
+  const saveAfterSettleFailN = readV3Save(WORLD_A)
+  assert(
+    saveAfterSettleFailN.status === 'ok' && revisionOf(WORLD_A) === 0,
+    'N10 旧存局仍可读取且提交版本未推进',
+  )
+
+  // N.3 重试重开：单一提交点（一次权威记录写入）完成清档与遗产登记
+  mock.writes = []
+  const restartedN = await restartV3Run(WORLD_A, {
+    ...nBase,
+    legacy: consumedN,
+    carryCardIds: ['card-1'],
+  })
+  const authorityWrites = mock.writes.filter((key) => key === nodeKeys.authority).length
+  assert(restartedN.status === 'success', 'N11 解除故障后重试重开成功')
+  assert(authorityWrites === 1, 'N12 单提交点：整单只写一次权威记录')
+  assert(
+    restartedN.status === 'success' && restartedN.revision === 1,
+    'N13 提交版本只推进一版（候选遗产与清档合并为同一次提交）',
+  )
+  assert(readV3Save(WORLD_A).status === 'empty', 'N14 提交成功后存局状态为「无进行中存局」')
+  assert(
+    mock.getItem(nodeKeys.primary) === null &&
+      mock.getItem(nodeKeys.prev) === null &&
+      mock.getItem(nodeKeys.temp) === null,
+    'N15 提交成功后才清理旧存局残留（主档 / 上一版 / 临时档）',
+  )
+  const legacyAfterRestartN = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterRestartN.status === 'ok' &&
+      legacyAfterRestartN.profile.keptCardIds.length === 0,
+    'N16 提交后携带卡已从遗产消耗',
+  )
+  const recordAfterRestartN = authorityRecord(WORLD_A)
+  assert(
+    recordAfterRestartN !== null &&
+      JSON.stringify(recordAfterRestartN.pendingCarryCardIds) === JSON.stringify(['card-1']),
+    'N17 权威记录登记新局待接收的携带卡',
+  )
+
+  // N.4 旧局已清理、首份新局存档提交前刷新：卡必须交回新局
+  const bootNewN = resolveV3Boot()
+  assert(
+    bootNewN.status === 'v3_new_game' &&
+      bootNewN.pendingCarryCardIds.length === 1 &&
+      bootNewN.pendingCarryCardIds[0] === 'card-1' &&
+      bootNewN.legacy.keptCardIds.length === 0,
+    'N18 旧局清理后、首份新局存档前刷新：启动把待接收卡交回新局（不丢卡）',
+  )
+
+  // N.5 提交成功后的旧页面重试：过时且零写入
+  const beforeOldPageRetry = authoritativeV3Snapshot(WORLD_A)
+  mock.writes = []
+  const oldPageRetryN = await restartV3Run(WORLD_A, {
+    ...nBase,
+    legacy: consumedN,
+    carryCardIds: ['card-1'],
+  })
+  assert(
+    oldPageRetryN.status === 'stale' && oldPageRetryN.reason === 'stale_revision',
+    'N19 提交成功后旧页面用旧 base 重试 → stale',
+  )
+  assert(
+    mock.writes.length === 0 &&
+      sameSnapshot(authoritativeV3Snapshot(WORLD_A), beforeOldPageRetry),
+    'N20 旧页面重试零写入，已提交状态完全不变',
+  )
+  const legacyAfterOldPageRetry = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterOldPageRetry.status === 'ok' &&
+      legacyAfterOldPageRetry.profile.keptCardIds.length === 0,
+    'N21 旧页面重试不会把已消耗的卡再写回遗产',
+  )
+
+  // N.6 新局首份存档落地：待接收卡登记被清空
+  const firstSaveN = await commitV3Save(
+    WORLD_A,
+    { ...clonedSave(seededN, 2), runId: 'run-after-restart' },
+    { baseRevision: 1, baseRunId: null, runId: 'run-after-restart' },
+  )
+  assert(firstSaveN.status === 'success' && firstSaveN.revision === 2, 'N22 新局首份存档提交成功')
+  const recordAfterFirstSave = authorityRecord(WORLD_A)
+  assert(
+    recordAfterFirstSave !== null && recordAfterFirstSave.pendingCarryCardIds === null,
+    'N23 首份新局存档落地后清空待接收携带卡',
+  )
+  const bootAfterFirstSave = resolveV3Boot()
+  assert(
+    bootAfterFirstSave.status === 'v3_restored' &&
+      bootAfterFirstSave.save.runId === 'run-after-restart',
+    'N24 之后刷新进入新局（不再重复提供待接收卡）',
+  )
+  const legacyAfterFirstSave = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterFirstSave.status === 'ok' &&
+      legacyAfterFirstSave.profile.keptCardIds.length === 0,
+    'N25 携带卡不会被重复发放',
+  )
+
+  // N.7 结算成功：单提交点推进版本，刷新进入下一局，奖励只发一次
+  const settleAwardN = {
+    ...createDefaultLegacyProfile(),
+    totalLegacyPoints: 60 + 200,
+    totalRuns: 2,
+    settledRunIds: ['run-after-restart'],
+  }
+  mock.writes = []
+  const settledN = await settleV3Run(WORLD_A, {
+    baseRevision: 2,
+    baseRunId: 'run-after-restart',
+    legacy: settleAwardN,
+  })
+  const settleAuthorityWrites = mock.writes.filter((key) => key === nodeKeys.authority).length
+  assert(settledN.status === 'success' && settledN.revision === 3, 'N26 结算成功且提交版本只推进一版')
+  assert(settleAuthorityWrites === 1, 'N27 单提交点：结算也只写一次权威记录')
+  const bootAfterSettleN = resolveV3Boot()
+  assert(
+    bootAfterSettleN.status === 'v3_new_game' && bootAfterSettleN.pendingCarryCardIds.length === 0,
+    'N28 结算后刷新进入下一局（没有待接收卡）',
+  )
+  const legacyAfterSettleN = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterSettleN.status === 'ok' &&
+      legacyAfterSettleN.profile.totalLegacyPoints === 260 &&
+      legacyAfterSettleN.profile.settledRunIds.length === 1,
+    'N29 奖励只发放一次',
+  )
+  const repeatSettleN = await settleV3Run(WORLD_A, {
+    baseRevision: 3,
+    baseRunId: 'run-after-restart',
+    legacy: settleAwardN,
+  })
+  assert(repeatSettleN.status === 'stale', 'N30 结算后旧页面重复结算被拒（不重复发奖）')
+  const legacyAfterRepeatN = readV3Legacy(WORLD_A)
+  assert(
+    legacyAfterRepeatN.status === 'ok' && legacyAfterRepeatN.profile.totalLegacyPoints === 260,
+    'N31 重复结算不改变遗产',
   )
 }
 

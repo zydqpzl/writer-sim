@@ -25,9 +25,15 @@
  *   因此升级后（revision 0、辅助字段为空）与新建世界首份提交后的失败恢复使用同一规则。
  * - 遗产可恢复：写 `-legacy-v3` 之前把「提交前已提交遗产原始字节」复制到
  *   `-legacy-v3.prev`；遗产副本与权威记录之间失败或中断时，重启读取会回到上一份已提交遗产。
- * - 生命周期整单操作：重开 / 结算在同一把排他锁内先核对 worldId、runId、提交版本，
- *   再依次提交遗产、清档（提交点 = 权威记录写入）。过时调用在任何写入之前返回 stale；
- *   中途失败时遗产提交是幂等的（相同档案 → 相同字节），重试不会重复发放遗产或重复消耗携带卡。
+ * - 生命周期单提交点：重开 / 结算在同一把排他锁内先核对 worldId、runId、提交版本，
+ *   再把新遗产写成**候选副本**（不含权威登记），最后由**一次**权威记录写入同时登记
+ *   新遗产校验和、无进行中存局、revision+1 与待接收携带卡。
+ *   提交前失败时刷新仍读到旧存局与旧遗产；提交成功后才清理旧存局残留。
+ *   过时调用在任何写入之前返回 stale；提交是幂等的（相同档案 → 相同字节），
+ *   重试不会重复发放遗产或重复消耗携带卡。
+ * - 携带卡可恢复：重开消耗的携带卡登记在权威记录的 `pendingCarryCardIds`。
+ *   旧局已清理、首份新局存档尚未提交时关闭页面，下一次启动会把这些卡重新并入
+ *   遗产的可携带卡列表，新局仍能接收卡的效果；首份新局存档提交成功时清空登记。
  * - 清档：先把权威记录改成「无进行中存局」（提交点），再删除主档 / 上一版 /
  *   临时档；清理失败的残留不会被当作权威数据读取。
  * - 遗产：v3 独占副本 `-legacy-v3` 是升级后唯一的遗产权威来源；
@@ -683,6 +689,8 @@ function commitV3SaveLocked(
     saveRunId: save.runId,
     prevSaveChecksum: currentRaw === null ? null : rawChecksum(currentRaw),
     prevSaveBytes: currentRaw === null ? null : currentRaw.length,
+    // 新局首份存档落地即代表重开时消耗的携带卡已由本局接收
+    pendingCarryCardIds: null,
     committedAt: now,
   }
   if (options.failAt === 'authority_write') {
@@ -868,40 +876,38 @@ type V3LegacyCommitResult =
   | { ok: true; checksum: string; warnings: string[]; record: V3AuthorityRecord }
   | { ok: false; reason: string; error: string; committed: boolean }
 
+type V3LegacyStageResult =
+  | { ok: true; raw: string; checksum: string }
+  | { ok: false; reason: string; error: string }
+
 /**
- * 遗产提交（调用方必须已持有 v3 持久化排他锁）。
+ * 把遗产写成**候选副本**（调用方必须已持有 v3 持久化排他锁）。
  *
  * 顺序：
  * 1. 判定当前已提交遗产（主副本或上一版），不可读则不做任何写入；
  * 2. 把「提交前已提交遗产原始字节」写入 `-legacy-v3.prev`（保住可恢复基线）；
- * 3. 两步写入 `-legacy-v3` 并回读校验；
- * 4. 权威记录写入新的遗产校验和 = 提交点。
+ * 3. 两步写入 `-legacy-v3` 并回读校验。
  *
- * 第 3 步之后、第 4 步之前失败或页面中断时：副本是新内容、权威记录仍是旧校验和，
- * 读取会从上一版恢复到最近一次已提交遗产；重试同一档案会得到相同字节（幂等）。
+ * 该步骤**不**登记权威记录：在权威记录提交之前，候选副本对读取不可见
+ * （`resolveCommittedLegacy` 只认登记校验和，不一致时回到上一版）。
+ * 单独写遗产（`writeV3Legacy`）与生命周期单提交点（重开 / 结算）共用本函数。
  */
-function commitLegacyLocked(
+function stageLegacyCandidate(
   keys: WorldSaveKeysV3,
   record: V3AuthorityRecord,
   profile: LegacyProfile,
-  failAt?: 'legacy_write' | 'authority_write',
-): V3LegacyCommitResult {
+  failBeforeWrite = false,
+): V3LegacyStageResult {
   const committed = resolveCommittedLegacy(keys, record)
   if (!committed.ok) {
     return {
       ok: false,
       reason: committed.reason,
       error: `已提交遗产基线不可读，拒绝写入：${committed.error}`,
-      committed: false,
     }
   }
-  if (failAt === 'legacy_write') {
-    return {
-      ok: false,
-      reason: 'legacy_write_failed',
-      error: '注入失败：遗产副本写入失败',
-      committed: false,
-    }
+  if (failBeforeWrite) {
+    return { ok: false, reason: 'legacy_write_failed', error: '注入失败：遗产副本写入失败' }
   }
 
   const currentRaw = committed.raw
@@ -912,7 +918,6 @@ function commitLegacyLocked(
         ok: false,
         reason: 'legacy_prev_write_failed',
         error: `上一份已提交遗产备份失败：${prevErr}`,
-        committed: false,
       }
     }
     const prevRead = readRaw(keys.legacyPrev)
@@ -921,7 +926,6 @@ function commitLegacyLocked(
         ok: false,
         reason: 'legacy_prev_write_failed',
         error: prevRead.ok ? '上一份已提交遗产备份回读不一致' : prevRead.error,
-        committed: false,
       }
     }
   } else {
@@ -935,17 +939,31 @@ function commitLegacyLocked(
       ok: false,
       reason: `legacy_${write.stage}`,
       error: `v3 遗产副本写入失败：${write.error}`,
-      committed: false,
     }
   }
   const readBack = readRaw(keys.legacy)
   if (!readBack.ok || readBack.value !== raw) {
-    return {
-      ok: false,
-      reason: 'legacy_readback_failed',
-      error: 'v3 遗产副本回读不一致',
-      committed: false,
-    }
+    return { ok: false, reason: 'legacy_readback_failed', error: 'v3 遗产副本回读不一致' }
+  }
+  return { ok: true, raw, checksum: rawChecksum(raw) }
+}
+
+/**
+ * 遗产提交（单独入口，调用方必须已持有 v3 持久化排他锁）。
+ *
+ * 顺序 = `stageLegacyCandidate`（上一版备份 + 候选副本）→ 权威记录写入新校验和（提交点）。
+ * 第 3 步之后、第 4 步之前失败或页面中断时：副本是新内容、权威记录仍是旧校验和，
+ * 读取会从上一版恢复到最近一次已提交遗产；重试同一档案会得到相同字节（幂等）。
+ */
+function commitLegacyLocked(
+  keys: WorldSaveKeysV3,
+  record: V3AuthorityRecord,
+  profile: LegacyProfile,
+  failAt?: 'legacy_write' | 'authority_write',
+): V3LegacyCommitResult {
+  const staged = stageLegacyCandidate(keys, record, profile, failAt === 'legacy_write')
+  if (!staged.ok) {
+    return { ok: false, reason: staged.reason, error: staged.error, committed: false }
   }
 
   if (failAt === 'authority_write') {
@@ -958,7 +976,7 @@ function commitLegacyLocked(
     }
   }
 
-  const checksum = rawChecksum(raw)
+  const checksum = staged.checksum
   const nextRecord: V3AuthorityRecord = {
     ...record,
     legacySource: 'primary',
@@ -996,15 +1014,15 @@ function commitLegacyLocked(
 }
 
 /* ============================================================
- * 生命周期整单操作：重开 / 结算
+ * 生命周期整单操作：重开 / 结算（单一提交点）
  * ============================================================ */
 
 export type V3LifecycleStage =
   | 'authority_check'
   | 'base_check'
   | 'baseline_check'
-  | 'legacy_write'
-  | 'clear_save'
+  | 'legacy_stage'
+  | 'commit'
 
 export type V3LifecycleResult =
   | { status: 'success'; revision: number; legacyChecksum: string | null; warnings: string[] }
@@ -1032,14 +1050,23 @@ export interface V3LifecycleOptions {
   baseRunId: string | null
   /** 本次操作要提交的遗产；null / 省略表示不改动遗产 */
   legacy?: LegacyProfile | null
+  /**
+   * 重开时已被新局接收的携带卡 id。
+   *
+   * 写入权威记录的 `pendingCarryCardIds`：旧局已清理、首份新局存档尚未提交时
+   * 关闭页面，下一次启动仍会把这些卡重新交回新局（首份存档提交成功即清空）。
+   * 结算不使用该字段——结算的携带卡登记在遗产档案的 `keptCardIds` 里。
+   */
+  carryCardIds?: string[] | null
   now?: number
-  /** 仅测试使用：注入遗产副本写入失败，或遗产副本写入后、权威记录提交前失败 */
+  /** 仅测试使用：注入候选遗产写入失败，或候选遗产已写入、权威记录提交前失败 */
   failAt?: 'legacy_write' | 'authority_write'
 }
 
 /**
  * 重开一局：同一把锁内核对 worldId / runId / 提交版本，
- * 再依次提交遗产（消耗携带卡）与清档（提交点）。
+ * 把遗产（消耗携带卡后的档案）写成候选副本，再用**一次**权威记录写入
+ * 同时登记新遗产校验和、无进行中存局、新 revision 与待接收携带卡。
  */
 export async function restartV3Run(
   worldId: string,
@@ -1050,12 +1077,13 @@ export async function restartV3Run(
 
 /**
  * 结算一局：同一把锁内核对 worldId / runId / 提交版本，
- * 再依次提交遗产（发放回响 / 记录已结算）与清档（提交点）。
+ * 把遗产（发放回响后的档案）写成候选副本，再用**一次**权威记录写入
+ * 同时登记新遗产校验和、无进行中存局与新 revision。
  *
  * 恢复规则：
- * - 遗产提交成功、清档前失败：遗产已提交（不会重复发放），旧存局仍可读；
- *   重试同一操作会用相同档案重写遗产（相同字节，幂等）后完成清档；
- * - 遗产提交未完成：读取回到上一份已提交遗产，结算视为未发生，可再次结算。
+ * - 候选遗产已写入、权威记录未提交时失败 / 中断：遗产与存局都回到上一份已提交数据，
+ *   结算视为未发生（不重复发放），可直接重试；
+ * - 提交成功后刷新：进入下一局设置，回响只发放一次（`settledRunIds` + 遗产字节幂等）。
  */
 export async function settleV3Run(
   worldId: string,
@@ -1133,55 +1161,79 @@ function runV3LifecycleLocked(
     return fail('baseline_check', 'no_active_save', '当前没有进行中的 v3 存局，拒绝结算', record.saveRevision)
   }
 
-  // 4. 遗产提交（可选）：失败时人生档保持原样，读取回到上一份已提交遗产
+  // 4. 候选遗产（可选）：只写成未提交的副本，权威记录保持旧校验和
   let legacyChecksum = record.legacyV3Checksum
-  let committedRecord = record
   if (options.legacy) {
-    const legacyCommit = commitLegacyLocked(keys, record, options.legacy, options.failAt)
-    if (!legacyCommit.ok) {
-      return fail(
-        'legacy_write',
-        legacyCommit.reason,
-        legacyCommit.error,
-        record.saveRevision,
-        legacyCommit.committed,
-      )
+    const staged = stageLegacyCandidate(
+      keys,
+      record,
+      options.legacy,
+      options.failAt === 'legacy_write',
+    )
+    if (!staged.ok) {
+      return fail('legacy_stage', staged.reason, staged.error, record.saveRevision)
     }
-    legacyChecksum = legacyCommit.checksum
-    committedRecord = legacyCommit.record
-    warnings.push(...legacyCommit.warnings)
+    legacyChecksum = staged.checksum
   }
 
-  // 5. 清档（提交点）：先改权威记录，再删除主档 / 上一版 / 临时档
+  // 5. 候选遗产已写入、权威尚未提交时中断：旧存局与旧遗产对读取仍然可见
+  if (options.failAt === 'authority_write') {
+    return fail(
+      'commit',
+      'authority_write_failed',
+      '注入失败：权威记录提交失败（候选遗产未登记，刷新后仍读取旧存局与旧遗产；重试同一操作可完成）',
+      record.saveRevision,
+    )
+  }
+
+  // 6. 唯一提交点：一次写入同时登记新遗产校验和、存局状态、新 revision 与待接收携带卡
+  const pendingCarryCardIds =
+    op === 'restart'
+      ? Array.from(
+          new Set(
+            (options.carryCardIds ?? []).filter(
+              (id): id is string => typeof id === 'string' && id.length > 0,
+            ),
+          ),
+        )
+      : []
   const nextRecord: V3AuthorityRecord = {
-    ...committedRecord,
+    ...record,
     saveBytes: 0,
     saveChecksum: null,
-    saveRevision: committedRecord.saveRevision + 1,
+    saveRevision: record.saveRevision + 1,
     saveRunId: null,
     prevSaveChecksum: null,
     prevSaveBytes: null,
+    legacySource: options.legacy ? 'primary' : record.legacySource,
+    legacyV3Checksum: legacyChecksum,
+    pendingCarryCardIds: pendingCarryCardIds.length > 0 ? pendingCarryCardIds : null,
     committedAt: now,
   }
   const write = writeRawTwoStep(keys.authority, keys.authorityTemp, JSON.stringify(nextRecord))
   if (!write.ok) {
     return fail(
-      'clear_save',
+      'commit',
       'authority_write_failed',
-      `校验信息写入失败（${write.stage}）：${write.error}；旧存局仍可恢复，重试同一操作可完成`,
-      committedRecord.saveRevision,
+      `校验信息写入失败（${write.stage}）：${write.error}；旧存局与旧遗产仍可恢复，重试同一操作可完成`,
+      record.saveRevision,
     )
   }
   const readBack = readV3Authority(worldId)
-  if (readBack.status !== 'valid' || readBack.record.saveRevision !== nextRecord.saveRevision) {
+  if (
+    readBack.status !== 'valid' ||
+    readBack.record.saveRevision !== nextRecord.saveRevision ||
+    readBack.record.legacyV3Checksum !== legacyChecksum
+  ) {
     return fail(
-      'clear_save',
+      'commit',
       'authority_write_failed',
-      '校验信息回读不一致；旧存局仍可恢复，重试同一操作可完成',
-      committedRecord.saveRevision,
+      '校验信息回读不一致；旧存局与旧遗产仍可恢复，重试同一操作可完成',
+      record.saveRevision,
     )
   }
 
+  // 7. 提交成功后才清理旧存局残留（清理失败只产生警告，残留不会被当作权威数据读取）
   for (const key of [keys.primary, keys.prev, keys.temp, keys.prevTemp]) {
     const err = removeKey(key)
     if (err) warnings.push(`清理残留失败（不会作为权威读取）：${err}`)

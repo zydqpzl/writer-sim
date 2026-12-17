@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page, type BrowserContext } from '@playwright/test'
 
 /**
  * P3-B1-B4 收口批：保存 / 生命周期一致性故障用例（真实浏览器 + 真实启动入口）
@@ -11,6 +11,15 @@ import { test, expect, type Page } from '@playwright/test'
  *
  * 每个用例都用 `page.reload()` 走真实启动解析，验证刷新后的结果；
  * 不使用页面内残留状态作为结论。
+ *
+ * 用例：
+ * 1. 升级后首份保存的权威写入失败 → 刷新恢复 → 手动重试；
+ * 2. 新建 v3 世界首份存档成功后的下一次提交失败 → 刷新恢复；
+ * 3. 结算时权威提交失败 → 刷新从已提交人生档与遗产恢复 → 再次结算；
+ * 4. 双标签页：过时重开 / 结算在第一次写入前失败，字节不变；
+ * 5. 重开单提交点：候选遗产已写入而权威未提交时失败 → 刷新仍读旧局与旧卡；
+ * 6. 重开消耗携带卡后、首份新局存档提交前中断（第二次写入失败）→ 刷新不丢卡；
+ * 7. 重开提交成功后旧页面重试 → stale 且零写入。
  */
 
 const INDEX_V3 = 'freelancer-survival-worlds-v3'
@@ -43,26 +52,50 @@ function keysOf(worldId: string) {
  * 故障注入（真实 localStorage 写入失败）
  * ============================================================ */
 
-/** 安装可开关的写入故障补丁：只影响以 keySuffix 结尾的 key，且只抛错一次 */
-async function installSaveFault(page: Page, keySuffix: string): Promise<void> {
-  await page.addInitScript((suffix) => {
-    const state = { armed: false, suffix }
-    ;(window as unknown as { __saveFault: typeof state }).__saveFault = state
-    const original = Storage.prototype.setItem
-    Storage.prototype.setItem = function (key: string, value: string) {
-      if (state.armed && key.endsWith(state.suffix)) {
-        state.armed = false
-        throw new Error(`注入写入失败：${key}`)
+/**
+ * 安装可开关的写入故障补丁：只影响以 keySuffix 结尾的 key。
+ *
+ * `skip` = 先放行前 N 次匹配写入，再让第 N+1 次抛错一次。
+ * 用于「同一操作内的第二次写入失败」：例如重开的权威记录先写成功，
+ * 紧接着新局首份存档的权威记录写入失败。
+ */
+async function installSaveFault(
+  page: Page,
+  keySuffix: string,
+  skip = 0,
+): Promise<void> {
+  await page.addInitScript(
+    ({ suffix, skipCount }) => {
+      const state = { armed: false, suffix, skip: skipCount, remaining: skipCount }
+      ;(window as unknown as { __saveFault: typeof state }).__saveFault = state
+      const original = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (state.armed && key.endsWith(state.suffix)) {
+          if (state.remaining > 0) {
+            state.remaining -= 1
+            return original.call(this, key, value)
+          }
+          state.armed = false
+          throw new Error(`注入写入失败：${key}`)
+        }
+        return original.call(this, key, value)
       }
-      return original.call(this, key, value)
-    }
-  }, keySuffix)
+    },
+    { suffix: keySuffix, skipCount: skip },
+  )
 }
 
-async function armSaveFault(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    ;(window as unknown as { __saveFault: { armed: boolean } }).__saveFault.armed = true
-  })
+async function armSaveFault(page: Page, skip = 0): Promise<void> {
+  await page.evaluate((skipCount) => {
+    const fault = (
+      window as unknown as {
+        __saveFault: { armed: boolean; skip: number; remaining: number }
+      }
+    ).__saveFault
+    fault.armed = true
+    fault.skip = skipCount
+    fault.remaining = skipCount
+  }, skip)
 }
 
 /* ============================================================
@@ -102,6 +135,9 @@ async function seedV2World(page: Page, worldId: string, name: string): Promise<v
 const careerDialog = (page: Page) =>
   page.getByRole('dialog').filter({ hasText: '选择你的自由职业路线' })
 
+const legacySetupDialog = (page: Page) =>
+  page.getByRole('dialog').filter({ hasText: '选择下一局开局身份' })
+
 async function startCareer(page: Page): Promise<void> {
   const dialog = careerDialog(page)
   await dialog.waitFor({ state: 'visible', timeout: 20000 })
@@ -118,6 +154,7 @@ interface Authority {
   saveRevision: number
   saveChecksum: string | null
   saveRunId: string | null
+  pendingCarryCardIds?: string[] | null
 }
 
 async function readAuthority(page: Page, worldId: string): Promise<Authority | null> {
@@ -169,6 +206,35 @@ async function createV3World(page: Page, name: string): Promise<string> {
   await page.getByRole('button', { name: '创建 v3 世界' }).click()
   await startCareer(page)
   return currentWorldIdFromIndex(page)
+}
+
+/** 打开持久化 harness 页（真实提交协议入口，用于构造 / 断言存档状态） */
+async function openHarness(context: BrowserContext): Promise<Page> {
+  const harness = await context.newPage()
+  await harness.goto('/harness/v3-persist.html')
+  await harness.waitForFunction(() => document.body.dataset.ready === '1')
+  return harness
+}
+
+/** 读取 v3 存档 JSON（未提交内容不会出现在这里） */
+async function readSaveJson(page: Page, worldId: string): Promise<any> {
+  const text = await raw(page, keysOf(worldId).v3Save)
+  if (text === null) return null
+  return JSON.parse(text)
+}
+
+const CARRY_CARD = {
+  id: 'card_breakdown_vomit',
+  name: '崩溃式吐槽文',
+  description: '把压力值 300 的那一刻的所有痛苦写出来。',
+  quality: '史诗',
+  genre: '哲思',
+}
+const CARRY_CARD_ID = CARRY_CARD.id
+
+/** 构造一份完整遗产档案（harness 需要完整结构，避免字段缺失导致字节不一致） */
+function legacyWith(overrides: Record<string, unknown>): Record<string, unknown> {
+  return { ...DEFAULT_LEGACY, ...overrides }
 }
 
 /* ============================================================
@@ -455,4 +521,307 @@ test('过时重开与结算被拒绝：第一次写入前失败，人生档 / �
   await page.reload()
   await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 20000 })
   expect((await readAuthority(page, worldId))?.saveRevision).toBe(revisionAfterA)
+})
+
+/* ============================================================
+ * 5. 重开单提交点：候选遗产已写入而权威未提交时失败
+ *    → 刷新仍读旧局与旧卡；重试成功后由新局接收携带卡
+ * ============================================================ */
+test('重开时候选遗产已写入而权威记录提交失败：刷新仍读旧局与旧卡，重试后新局接收携带卡', async ({
+  page,
+  context,
+}) => {
+  const worldId = await createV3World(page, '重开单提交点')
+  await passDays(page, 1)
+  await expect
+    .poll(async () => (await readAuthority(page, worldId))?.saveRevision ?? 0, {
+      timeout: 30000,
+    })
+    .toBeGreaterThan(0)
+
+  const harness = await openHarness(context)
+  const base = await harness.evaluate((wid) => {
+    const api = (window as unknown as { __v3: any }).__v3
+    const authority = api.authority(wid)
+    return {
+      revision: authority.record.saveRevision as number,
+      runId: authority.record.saveRunId as string | null,
+    }
+  }, worldId)
+  expect(base.runId).not.toBeNull()
+
+  const cardLegacy = await harness.evaluate(
+    ({ wid, legacy }) => {
+      const api = (window as unknown as { __v3: any }).__v3
+      return api.writeLegacy(wid, legacy)
+    },
+    { wid: worldId, legacy: legacyWith({ keptCardIds: [CARRY_CARD.id], totalLegacyPoints: 120, totalRuns: 1 }) },
+  )
+  expect(cardLegacy.status).toBe('success')
+
+  // 重开：候选遗产已写入、权威记录提交失败
+  const failed = await harness.evaluate(
+    async ({ wid, revision, runId, legacy, carryCardId }) => {
+      const api = (window as unknown as { __v3: any }).__v3
+      const restart = await api.restartRun(wid, revision, runId, legacy, [carryCardId], 'authority_write')
+      return {
+        restart,
+        authority: api.authority(wid),
+        save: api.loadSave(wid),
+        legacy: api.legacy(wid),
+      }
+    },
+    {
+      wid: worldId,
+      revision: base.revision,
+      runId: base.runId,
+      carryCardId: CARRY_CARD_ID,
+      legacy: legacyWith({ keptCardIds: [], totalLegacyPoints: 120, totalRuns: 1 }),
+    },
+  )
+  expect(failed.restart.status).toBe('blocked')
+  expect(failed.restart.step).toBe('commit')
+  expect(failed.authority.record.saveRevision).toBe(base.revision)
+  expect(failed.authority.record.saveChecksum).not.toBeNull()
+  expect(failed.authority.record.pendingCarryCardIds ?? null).toBeNull()
+  expect(failed.save.status).toBe('ok')
+  expect(failed.legacy.profile.keptCardIds).toEqual([CARRY_CARD.id])
+  await harness.close()
+
+  // 刷新：真实启动解析仍进入旧局（不进入新局设置）
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 20000 })
+  await expect(page.getByRole('heading', { name: 'v3 世界数据异常' })).toHaveCount(0)
+  expect((await readAuthority(page, worldId))?.saveChecksum).not.toBeNull()
+
+  // 重试重开：单提交点成功，登记新局待接收的携带卡
+  const retryHarness = await openHarness(context)
+  const retried = await retryHarness.evaluate(
+    async ({ wid, revision, runId, legacy, carryCardId }) => {
+      const api = (window as unknown as { __v3: any }).__v3
+      const restart = await api.restartRun(wid, revision, runId, legacy, [carryCardId])
+      return { restart, authority: api.authority(wid) }
+    },
+    {
+      wid: worldId,
+      revision: base.revision,
+      runId: base.runId,
+      carryCardId: CARRY_CARD_ID,
+      legacy: legacyWith({ keptCardIds: [], totalLegacyPoints: 120, totalRuns: 1 }),
+    },
+  )
+  expect(retried.restart.status).toBe('success')
+  expect(retried.restart.revision).toBe(base.revision + 1)
+  expect(retried.authority.record.saveChecksum).toBeNull()
+  expect(retried.authority.record.pendingCarryCardIds).toEqual([CARRY_CARD.id])
+  await retryHarness.close()
+
+  // 刷新：进入新局设置，携带卡被交回新局
+  await page.evaluate(() => window.localStorage.removeItem('fs-current-profession'))
+  await page.reload()
+  await careerDialog(page).waitFor({ state: 'visible', timeout: 20000 })
+  await careerDialog(page).getByRole('button', { name: '选择此路线' }).click()
+  const legacyDialog = legacySetupDialog(page)
+  await legacyDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await expect(legacyDialog.getByText(CARRY_CARD.name)).toBeVisible()
+  await legacyDialog.getByRole('button', { name: /^以【/ }).click()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 20000 })
+
+  // 新局首份存档落地（待接收登记被清空）后，卡已进入背包
+  await expect
+    .poll(
+      async () => {
+        const authority = await readAuthority(page, worldId)
+        return (
+          authority?.saveChecksum !== null &&
+          authority?.saveChecksum !== undefined &&
+          (authority?.pendingCarryCardIds ?? null) === null
+        )
+      },
+      { timeout: 30000 },
+    )
+    .toBe(true)
+  const acceptedSave = await readSaveJson(page, worldId)
+  expect(acceptedSave.state.inventory.map((card: { id: string }) => card.id)).toContain(
+    CARRY_CARD.id,
+  )
+})
+
+/* ============================================================
+ * 6. 旧局清理后、首份新局存档提交前关闭页面
+ *    （同一操作内的第二次写入失败）→ 刷新后卡仍在并由新局接收
+ * ============================================================ */
+test('重开消耗携带卡后、首份新局存档提交前中断：刷新不丢卡，新局存档仍带该卡', async ({
+  page,
+  context,
+}) => {
+  await installSaveFault(page, '-save-v3-authority')
+  const worldId = await createV3World(page, '断点保卡世界')
+  await passDays(page, 1)
+  await expect
+    .poll(async () => (await readAuthority(page, worldId))?.saveRevision ?? 0, {
+      timeout: 30000,
+    })
+    .toBeGreaterThan(0)
+
+  // 注入结局与史诗卡：让真实结局弹窗提供可携带卡
+  const harness = await openHarness(context)
+  const injected = await harness.evaluate(
+    ({ wid, card }) => {
+      const api = (window as unknown as { __v3: any }).__v3
+      const loaded = api.loadSave(wid)
+      if (loaded.status !== 'ok') return { status: 'load_failed' }
+      const save = loaded.save
+      save.endingId = 'BURNOUT_FAIL'
+      save.state.inventory = [card]
+      return api.commitSave(wid, save, loaded.revision, loaded.runId)
+    },
+    { wid: worldId, card: CARRY_CARD },
+  )
+  expect(injected.status).toBe('success')
+  await harness.close()
+
+  await page.reload()
+  const endingDialog = page.getByRole('dialog').filter({ hasText: '确认遗产，进入下一局' })
+  await endingDialog.waitFor({ state: 'visible', timeout: 20000 })
+  // 结局弹窗默认选中第一张可携带卡（本局背包里只有这一张史诗卡）
+  await expect(endingDialog.getByRole('button', { name: new RegExp(CARRY_CARD.name) })).toBeVisible()
+  await endingDialog.getByRole('button', { name: /确认遗产，进入下一局/ }).click()
+
+  // 结算成功：进入下一局设置，遗产里带着这张卡
+  await careerDialog(page).waitFor({ state: 'visible', timeout: 30000 })
+  await careerDialog(page).getByRole('button', { name: '选择此路线' }).click()
+  const legacyDialog = legacySetupDialog(page)
+  await legacyDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await expect(legacyDialog.getByText(CARRY_CARD.name)).toBeVisible()
+  const revisionBeforeStart = (await readAuthority(page, worldId))?.saveRevision ?? 0
+
+  // 重开的权威提交放行，紧随其后的新局首份存档权威提交失败
+  await armSaveFault(page, 1)
+  await legacyDialog.getByRole('button', { name: /^以【/ }).click()
+  await page
+    .getByText(/v3 保存失败（authority_write）/)
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 })
+
+  const afterFail = await readAuthority(page, worldId)
+  expect(afterFail?.saveRevision).toBe(revisionBeforeStart + 1)
+  expect(afterFail?.saveChecksum).toBeNull()
+  expect(afterFail?.pendingCarryCardIds).toEqual([CARRY_CARD.id])
+  // 未提交的新局存档不能被当作权威读取
+  await page.reload()
+  await careerDialog(page).waitFor({ state: 'visible', timeout: 20000 })
+  await expect(page.getByRole('heading', { name: 'v3 世界数据异常' })).toHaveCount(0)
+  expect((await readAuthority(page, worldId))?.saveChecksum).toBeNull()
+
+  // 卡仍在：重新开局后由新局存档接收
+  await careerDialog(page).getByRole('button', { name: '选择此路线' }).click()
+  await legacyDialog.waitFor({ state: 'visible', timeout: 15000 })
+  await expect(legacyDialog.getByText(CARRY_CARD.name)).toBeVisible()
+  await legacyDialog.getByRole('button', { name: /^以【/ }).click()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 20000 })
+  // 首份新局存档提交成功（待接收登记被清空）后，卡才真正由新局接收
+  await expect
+    .poll(
+      async () => {
+        const authority = await readAuthority(page, worldId)
+        return (
+          authority?.saveChecksum !== null &&
+          authority?.saveChecksum !== undefined &&
+          (authority?.pendingCarryCardIds ?? null) === null
+        )
+      },
+      { timeout: 30000 },
+    )
+    .toBe(true)
+  const acceptedSave = await readSaveJson(page, worldId)
+  expect(acceptedSave.state.inventory.map((card: { id: string }) => card.id)).toContain(
+    CARRY_CARD.id,
+  )
+
+  // 再次刷新：新局存档仍带着这张卡（效果没有丢）
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 20000 })
+  const restoredSave = await readSaveJson(page, worldId)
+  expect(restoredSave.state.inventory.map((card: { id: string }) => card.id)).toContain(
+    CARRY_CARD.id,
+  )
+})
+
+/* ============================================================
+ * 7. 重开提交成功后，旧页面用旧基线重试：stale 且零写入
+ * ============================================================ */
+test('重开提交成功后旧页面重试：stale 且零写入，不重复登记携带卡', async ({
+  page,
+  context,
+}) => {
+  const worldId = await createV3World(page, '成功后旧页面')
+  await passDays(page, 1)
+  await expect
+    .poll(async () => (await readAuthority(page, worldId))?.saveRevision ?? 0, {
+      timeout: 30000,
+    })
+    .toBeGreaterThan(0)
+
+  const stale = await openHarness(context)
+  const base = await stale.evaluate((wid) => {
+    const api = (window as unknown as { __v3: any }).__v3
+    const authority = api.authority(wid)
+    return {
+      revision: authority.record.saveRevision as number,
+      runId: authority.record.saveRunId as string | null,
+      rawAll: api.rawAll() as Record<string, string>,
+    }
+  }, worldId)
+
+  const committed = await stale.evaluate(
+    async ({ wid, revision, runId, legacy, carryCardId }) => {
+      const api = (window as unknown as { __v3: any }).__v3
+      return api.restartRun(wid, revision, runId, legacy, [carryCardId])
+    },
+    {
+      wid: worldId,
+      revision: base.revision,
+      runId: base.runId,
+      carryCardId: CARRY_CARD_ID,
+      legacy: legacyWith({ keptCardIds: [], totalLegacyPoints: 90, totalRuns: 1 }),
+    },
+  )
+  expect(committed.status).toBe('success')
+  const afterSuccess = await stale.evaluate(
+    () => ((window as unknown as { __v3: any }).__v3.rawAll() as Record<string, string>),
+  )
+  expect(afterSuccess).not.toEqual(base.rawAll)
+
+  // 旧页面用旧基线重试重开 / 结算
+  const retry = await stale.evaluate(
+    async ({ wid, revision, runId, legacy, carryCardId }) => {
+      const api = (window as unknown as { __v3: any }).__v3
+      const restart = await api.restartRun(wid, revision, runId, legacy, [carryCardId])
+      const settle = await api.settleRun(wid, revision, runId, legacy)
+      return { restart, settle, rawAll: api.rawAll() as Record<string, string> }
+    },
+    {
+      wid: worldId,
+      revision: base.revision,
+      runId: base.runId,
+      carryCardId: CARRY_CARD_ID,
+      legacy: legacyWith({ keptCardIds: [], totalLegacyPoints: 90, totalRuns: 1 }),
+    },
+  )
+  expect(retry.restart.status).toBe('stale')
+  expect(retry.settle.status).toBe('stale')
+  expect(retry.rawAll).toEqual(afterSuccess)
+
+  const authorityAfterRetry = await readAuthority(stale, worldId)
+  expect(authorityAfterRetry?.saveRevision).toBe(base.revision + 1)
+  expect(authorityAfterRetry?.saveChecksum).toBeNull()
+  expect(authorityAfterRetry?.pendingCarryCardIds).toEqual([CARRY_CARD.id])
+  await stale.close()
+
+  // 刷新：仍是重开成功后的新局设置，没有被旧页面重试改写
+  await page.evaluate(() => window.localStorage.removeItem('fs-current-profession'))
+  await page.reload()
+  await careerDialog(page).waitFor({ state: 'visible', timeout: 20000 })
+  expect((await readAuthority(page, worldId))?.saveRevision).toBe(base.revision + 1)
 })

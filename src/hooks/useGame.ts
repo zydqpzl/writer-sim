@@ -847,10 +847,22 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       }
     }
     if (v3Boot.status === 'v3_new_game') {
+      // 重开时消耗的携带卡还没被新局存档接收（旧局已清理、首份存档未提交）：
+      // 并回可携带卡列表，玩家再次进入新局时仍能拿到卡，不会因关闭页面丢卡。
+      const pendingCards = v3Boot.pendingCarryCardIds
+      const legacyWithPending =
+        pendingCards.length > 0
+          ? {
+              ...v3Boot.legacy,
+              keptCardIds: Array.from(
+                new Set([...v3Boot.legacy.keptCardIds, ...pendingCards]),
+              ),
+            }
+          : v3Boot.legacy
       return {
         bootStatus: 'new_game',
         worldId: v3Boot.worldId,
-        legacyProfile: v3Boot.legacy,
+        legacyProfile: legacyWithPending,
         worldBoot: null,
         runtimeMode: 'v3',
         v3Revision: v3Boot.revision,
@@ -1887,6 +1899,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
           baseRevision: v3RevisionRef.current,
           baseRunId: v3RunIdRef.current,
           legacy: consumedLegacy,
+          // 本局实际接收的携带卡：登记为新局待接收卡，旧局已清理也不会因关闭页面丢卡
+          carryCardIds: nextSetup?.keptCardIds ?? [],
         })
         if (op.status === 'stale') {
           return {
@@ -1898,8 +1912,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
           return {
             status: 'save_error' as const,
             error:
-              op.step === 'legacy_write'
-                ? `写入遗产失败：${op.error}`
+              op.step === 'legacy_stage'
+                ? `写入候选遗产失败：${op.error}`
                 : `清除旧存局失败：${op.error}`,
           }
         }

@@ -154,6 +154,12 @@ export interface V3AuthorityRecord {
   saveRevision: number
   /** 当前已提交存局的 runId；没有存局时为 null */
   saveRunId: string | null
+  /**
+   * 重开时已从遗产消耗、但新局首份存档还没落地的携带卡。
+   * 它是「消耗」与「新局接收卡牌效果」之间唯一可恢复的凭据：
+   * 新局首份存档提交后清空（效果已进入存局）；没有待接收卡牌时为空数组。
+   */
+  pendingCarryCardIds?: string[] | null
   /** 上一版已提交存局的校验和与字节数（持续保存的可恢复基线） */
   prevSaveChecksum: string | null
   prevSaveBytes: number | null
@@ -297,6 +303,16 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
     if (value.prevSaveBytes !== null && !isFiniteNumber(value.prevSaveBytes)) {
       return { status: 'corrupted', error: '权威记录字段 prevSaveBytes 非法', raw: read.value }
     }
+    // 可选字段：老记录没有该字段，视为没有待接收的携带卡
+    if (value.pendingCarryCardIds != null) {
+      const ids = value.pendingCarryCardIds
+      if (
+        !Array.isArray(ids) ||
+        ids.some((id) => typeof id !== 'string')
+      ) {
+        return { status: 'corrupted', error: '权威记录字段 pendingCarryCardIds 非法', raw: read.value }
+      }
+    }
     if (!isFiniteNumber(value.committedAt)) {
       return { status: 'corrupted', error: '权威记录字段 committedAt 非法', raw: read.value }
     }
@@ -356,6 +372,7 @@ export function readV3Authority(worldId: string): V3AuthorityReadResult {
           saveRunId: null,
           prevSaveChecksum: null,
           prevSaveBytes: null,
+          pendingCarryCardIds: null,
           committedAt: value.migratedAt as number,
         }
       : (value as unknown as V3AuthorityRecord),
@@ -1585,6 +1602,7 @@ function commitV3Locked(
     saveRunId: source.save.runId,
     prevSaveChecksum: null,
     prevSaveBytes: null,
+    pendingCarryCardIds: null,
     committedAt: now,
     legacyKey: worldSaveKeys(worldId).legacy,
     legacySource: legacyCopy.source,
