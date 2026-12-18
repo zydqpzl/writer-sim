@@ -7,7 +7,6 @@ import type { CareerProject } from '../../types/career'
 import type { NovelPlatformId } from '../../types/platform'
 import {
   getShowcaseBoards,
-  getShowcaseRumors,
   getShowcaseShelfBooks,
 } from '../showcase/platformShowcase'
 import type { PlatformShowcaseSource } from '../showcase/platformShowcase'
@@ -17,7 +16,6 @@ import { SITE_BOARD_ORDER } from './siteData'
 
 interface NovelSiteOverlayProps {
   platformId: NovelPlatformId
-  day: number
   /** v2 或 v3 的平台生态只读来源 */
   source: PlatformShowcaseSource
   projects: readonly CareerProject[]
@@ -26,7 +24,6 @@ interface NovelSiteOverlayProps {
 
 export default function NovelSiteOverlay({
   platformId,
-  day,
   source,
   projects,
   onClose,
@@ -42,7 +39,6 @@ export default function NovelSiteOverlay({
     // 传入全部玩家项目：跨平台重复编号不建立作品链接
     projects,
   })
-  const siteRumors = getShowcaseRumors(source, 'ZHONGDIAN')
 
   return (
     <div
@@ -58,11 +54,8 @@ export default function NovelSiteOverlay({
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         <div className="mx-auto w-full max-w-6xl px-2.5 py-3 sm:px-4">
           <ZhongdianHomePage
-            tagline={platform.tagline}
-            day={day}
             books={books}
             leaderboards={siteLeaderboards}
-            rumors={siteRumors}
           />
         </div>
       </div>

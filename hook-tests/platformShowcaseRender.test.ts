@@ -242,7 +242,6 @@ async function testSiteV3(): Promise<void> {
   const { container, unmount } = await render(
     React.createElement(NovelSiteOverlay, {
       platformId: 'ZHONGDIAN',
-      day: 9,
       source: sourceV3,
       projects: playerProjects,
       onClose: () => {},
@@ -297,15 +296,10 @@ async function testSiteV3(): Promise<void> {
     'A9 玩家条目带「我的」标记并使用真实笔名',
   )
 
-  assertEqual(
-    count(container, 'site-rumor'),
-    2,
-    'A10 重复编号的站内动态全部展示',
-  )
-  assertEqual(
-    textOf(container, 'site-rumor').map((text) => text.includes('第二条站内动态')),
-    [true, false],
-    'A11 站内动态最新在前',
+  assert(
+    !container.textContent?.includes('第一条站内动态') &&
+      !container.textContent?.includes('第二条站内动态'),
+    'A10 读者首页不展示后台生态动态',
   )
   assertEqual(count(container, 'legacy-board'), 0, 'A12 历史快照不出现在公开实时网站')
   assert(keyWarnings().length === 0, 'A13 网站渲染无 React 重复 key 警告')
@@ -435,7 +429,6 @@ async function testV2Render(): Promise<void> {
   const site = await render(
     React.createElement(NovelSiteOverlay, {
       platformId: 'ZHONGDIAN',
-      day: 5,
       source: sourceV2,
       projects: playerProjects,
       onClose: () => {},
@@ -453,7 +446,7 @@ async function testV2Render(): Promise<void> {
     ['1', '2'],
     'C2 v2 网站榜单保留原始排名与顺序',
   )
-  assertEqual(count(site.container, 'site-rumor'), 1, 'C3 v2 站内动态正常展示')
+  assert(!site.container.textContent?.includes('v2 站内动态'), 'C3 v2 读者首页不展示后台生态动态')
   assert(keyWarnings().length === 0, 'C4 v2 网站渲染无重复 key 警告')
   site.unmount()
 
@@ -527,7 +520,6 @@ async function testDuplicateEntities(): Promise<void> {
   const site = await render(
     React.createElement(NovelSiteOverlay, {
       platformId: 'ZHONGDIAN',
-      day: 6,
       source,
       projects: [],
       onClose: () => {},
@@ -543,7 +535,7 @@ async function testDuplicateEntities(): Promise<void> {
     0,
     'D2 歧义作品编号不建立公开作品链接',
   )
-  assertEqual(count(site.container, 'site-rumor'), 2, 'D3 重复传闻编号全部展示')
+  assert(!site.container.textContent?.includes('同一编号旧闻'), 'D3 后台传闻不出现在读者首页')
   assert(keyWarnings().length === 0, 'D4 重复编号下网站渲染无 React 重复 key 警告')
   site.unmount()
 
