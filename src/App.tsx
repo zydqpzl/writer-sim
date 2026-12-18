@@ -98,6 +98,7 @@ export default function App() {
     settleEnding,
     startWriterProject,
     applyWriterStrategy,
+    publishActiveWriterDraft,
     chooseWritingSpecialty,
     completeActiveWriterProject,
     abandonActiveWriterProject,
@@ -1210,6 +1211,7 @@ export default function App() {
           applyMemeHomageToActiveProject(memeId)
           setWriterWorkOpen(false)
         }}
+        onPublishDraft={publishActiveWriterDraft}
         onCompleteProject={() => {
           completeActiveWriterProject()
           setWriterWorkOpen(false)

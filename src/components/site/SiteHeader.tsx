@@ -1,6 +1,8 @@
 interface SiteHeaderProps {
   siteName: string
   onClose: () => void
+  onHome: () => void
+  isHome: boolean
 }
 
 const NAV_ITEMS = [
@@ -8,7 +10,7 @@ const NAV_ITEMS = [
   { id: 'site-rankings', label: '排行榜' },
 ] as const
 
-export default function SiteHeader({ siteName, onClose }: SiteHeaderProps) {
+export default function SiteHeader({ siteName, onClose, onHome, isHome }: SiteHeaderProps) {
   return (
     <header className="site-header shrink-0 border-b border-[#0b2620] bg-[#123b31] text-[#f3efe2]">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 sm:flex-nowrap sm:px-4 sm:py-2">
@@ -25,7 +27,10 @@ export default function SiteHeader({ siteName, onClose }: SiteHeaderProps) {
         </div>
 
         <nav aria-label="网站导航" className="order-3 flex w-full items-center gap-2 sm:order-none sm:w-auto">
-          {NAV_ITEMS.map(({ id, label }) => (
+          {!isHome && (
+            <button type="button" onClick={onHome} className="rounded px-2 py-1 text-xs hover:bg-white/10">书盟首页</button>
+          )}
+          {isHome && NAV_ITEMS.map(({ id, label }) => (
             <a
               key={id}
               href={'#' + id}

@@ -7,11 +7,12 @@ import type {
 } from '../showcase/platformShowcase'
 
 interface ZhongdianHomePageProps {
+  onOpenBook: (key: string) => void
   books: ShowcaseShelfBook[]
   leaderboards: ShowcaseBoard[]
 }
 
-export default function ZhongdianHomePage({ books, leaderboards }: ZhongdianHomePageProps) {
+export default function ZhongdianHomePage({ books, leaderboards, onOpenBook }: ZhongdianHomePageProps) {
   const topRecommendation = leaderboards.find((board) => board.boardType === 'RECOMMEND')?.entries[0]
   const featured = books.find((book) =>
     book.entityType === topRecommendation?.type && book.entityId === topRecommendation.id,
@@ -41,7 +42,7 @@ export default function ZhongdianHomePage({ books, leaderboards }: ZhongdianHome
               </div>
               <div className="min-w-0">
                 <h3 className="break-words text-xl font-semibold leading-tight sm:text-2xl">
-                  {featured.title}
+                  <button type="button" onClick={() => onOpenBook(featured.key)} className="text-left hover:underline">{featured.title}</button>
                 </h3>
                 <p className="mt-2 break-words text-sm text-[#e2d9c5]">{featured.author}</p>
                 <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#dfd5be]">
@@ -53,7 +54,7 @@ export default function ZhongdianHomePage({ books, leaderboards }: ZhongdianHome
             </article>
             {recommendations.length > 0 && (
               <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-1">
-                {recommendations.map((book) => <BookCard key={book.key} book={book} />)}
+                {recommendations.map((book) => <BookCard key={book.key} book={book} onOpen={() => onOpenBook(book.key)} />)}
               </div>
             )}
           </div>
@@ -77,7 +78,7 @@ export default function ZhongdianHomePage({ books, leaderboards }: ZhongdianHome
             更多作品
           </h2>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {moreBooks.map((book) => <BookCard key={book.key} book={book} />)}
+            {moreBooks.map((book) => <BookCard key={book.key} book={book} onOpen={() => onOpenBook(book.key)} />)}
           </div>
         </section>
       )}

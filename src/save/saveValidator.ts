@@ -365,6 +365,21 @@ function validateCareerProjects(
       })
     }
 
+    if (item.professionType === 'WRITER' && item.publication !== undefined) {
+      const publication = item.publication
+      const nonNegativeInt = (value: unknown) =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      const validReview = (review: unknown) => isPlainObject(review)
+        && nonNegativeInt(review.dueDay) && nonNegativeInt(review.words) && review.words !== 0
+        && isValidNumber(review.quality)
+      if (!isPlainObject(publication) || typeof publication.synopsis !== 'string' ||
+          !nonNegativeInt(publication.draftWords) || !isValidNumber(publication.draftQuality) ||
+          (publication.firstPublishedDay !== undefined && !nonNegativeInt(publication.firstPublishedDay)) ||
+          (publication.review !== undefined && (publication.firstPublishedDay !== undefined || !validReview(publication.review)))) {
+        errors.push({ path: `${itemPath}.publication`, message: '作品草稿或发布记录无效' })
+      }
+    }
+
     // 三维核心质量与生产进度：只检查有限数字，不限制范围。
     const numericFields = [
       'quality',

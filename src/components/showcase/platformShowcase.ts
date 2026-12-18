@@ -97,6 +97,9 @@ export interface ShowcaseShelfBook {
   author: string
   wordCount: number
   statusLabel: string
+  synopsis?: string
+  chapterCount?: number
+  lastUpdatedDay?: number
   isMine: boolean
 }
 
@@ -442,6 +445,7 @@ export function getShowcaseShelfBooks(
   source: PlatformShowcaseSource,
   platformId: NovelPlatformId,
   projects: readonly CareerProject[],
+  includeFreeSerials = false,
 ): ShowcaseShelfBook[] {
   const writerProjects = projects.filter(isWriterProject)
   const platformProjects = writerProjects.filter(
@@ -453,7 +457,9 @@ export function getShowcaseShelfBooks(
   const projectOrdinals = new Map<string, number>()
 
   const mine: ShowcaseShelfBook[] = platformProjects
-    .filter(isPubliclyLaunched)
+    .filter((project) => isPubliclyLaunched(project) || (
+      includeFreeSerials && project.publication?.firstPublishedDay !== undefined && project.totalChapters > 0
+    ))
     .map((project) => {
       const ordinal = (projectOrdinals.get(project.id) ?? 0) + 1
       projectOrdinals.set(project.id, ordinal)
@@ -469,7 +475,10 @@ export function getShowcaseShelfBooks(
         title: project.title,
         author: project.penName,
         wordCount: project.wordCount,
-        statusLabel: PLAYER_STATUS_LABEL[project.stage] ?? '连载中',
+        statusLabel: project.stage === 'ABANDONED' ? '已停更' : PLAYER_STATUS_LABEL[project.stage] ?? '连载中',
+        synopsis: project.publication?.synopsis,
+        chapterCount: project.totalChapters,
+        lastUpdatedDay: project.lastUpdatedDay,
         isMine: true,
       }
     })
