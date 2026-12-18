@@ -1,7 +1,7 @@
 // P3-A：榜单预览
 // P3-B1-B3b：消费展示适配层榜单，保持引擎给出的 rank 与顺序；不展示 score。
 import type { ShowcaseBoard } from '../showcase/platformShowcase'
-import { SITE_BOARD_HINTS, SITE_BOARD_TITLES } from './siteData'
+import { SITE_BOARD_TITLES } from './siteData'
 
 interface LeaderboardPreviewProps {
   leaderboards: ShowcaseBoard[]
@@ -13,7 +13,7 @@ export default function LeaderboardPreview({
   if (leaderboards.length === 0) {
     return (
       <p className="rounded-lg border border-dashed border-[#d9d2c0] bg-white/60 p-4 text-center text-[11px] leading-relaxed text-slate-500">
-        本站榜单尚未生成。游戏内推进一天后，编辑会更新本站各榜。
+        榜单暂未更新。
       </p>
     )
   }
@@ -26,17 +26,9 @@ export default function LeaderboardPreview({
           className="min-w-0 rounded-lg border border-[#e2dccd] bg-white/85 p-2.5"
           data-testid="site-leaderboard"
         >
-          <header className="flex items-baseline justify-between gap-2">
-            <h3 className="truncate text-[12px] font-semibold text-[#123b31]">
-              {SITE_BOARD_TITLES[board.boardType]}
-            </h3>
-            <span className="shrink-0 text-[10px] text-slate-400">
-              第 {board.updatedDay} 天
-            </span>
-          </header>
-          <p className="mt-0.5 truncate text-[10px] text-slate-500">
-            {SITE_BOARD_HINTS[board.boardType]}
-          </p>
+          <h3 className="text-sm font-semibold text-[#123b31]">
+            {SITE_BOARD_TITLES[board.boardType]}
+          </h3>
 
           <ol className="mt-1.5 space-y-0.5">
             {board.entries.slice(0, 10).map((entry) => (
@@ -44,7 +36,7 @@ export default function LeaderboardPreview({
                 key={entry.key}
                 data-testid="site-rank-row"
                 data-rank={entry.rank}
-                className="flex min-w-0 items-center gap-1.5 text-[11px] leading-5"
+                className="flex min-w-0 items-center gap-1.5 text-xs leading-6"
               >
                 <span
                   className={[

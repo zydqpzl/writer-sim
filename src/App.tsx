@@ -9,7 +9,7 @@ import EventModal from './components/EventModal'
 import GameLog from './components/GameLog'
 import LegacySetupModal from './components/LegacySetupModal'
 import PlatformEcosystemPanel from './components/PlatformEcosystemPanel'
-import { createShowcaseSourceV2 } from './components/showcase/platformShowcase'
+import { createShowcaseSourceV2, createShowcaseSourceV3 } from './components/showcase/platformShowcase'
 import AchievementModal from './components/AchievementModal'
 import AuthorArchivePanel from './components/AuthorArchivePanel'
 import TopBar from './components/TopBar'
@@ -123,6 +123,7 @@ export default function App() {
     saveStatus,
     retrySave,
     persistenceMode,
+    platformEcosystemV3,
     saveErrorMessage,
     createWorldV3,
     upgradeWorld,
@@ -135,18 +136,12 @@ export default function App() {
       isWriterProject(p) && p.stage !== 'COMPLETED' && p.stage !== 'ABANDONED',
   )
 
-  // P3-B1-B3b：正式运行仍使用 v2 生态；这里只把已有数据包成只读展示来源，
-  // 供网站与生态面板统一消费，不复制、不迁移、不写入任何状态。
   const platformShowcase = useMemo(
     () =>
-      createShowcaseSourceV2({
-        npcs: state.platformEcosystem.npcs,
-        leaderboards: state.platformEcosystem.leaderboards,
-        interactions: state.platformEcosystem.interactions,
-        memeTrends: state.platformEcosystem.memeTrends,
-        rumors: state.platformEcosystem.rumors,
-      }),
-    [state.platformEcosystem],
+      persistenceMode === 'v3' && platformEcosystemV3
+        ? createShowcaseSourceV3(platformEcosystemV3)
+        : createShowcaseSourceV2(state.platformEcosystem),
+    [persistenceMode, platformEcosystemV3, state.platformEcosystem],
   )
 
   const [creationOpen, setCreationOpen] = useState(false)
@@ -1161,7 +1156,6 @@ export default function App() {
       {activeSite && (
         <NovelSiteOverlay
           platformId={activeSite}
-          day={state.day}
           source={platformShowcase}
           projects={state.careerProjects}
           onClose={() => setActiveSite(null)}

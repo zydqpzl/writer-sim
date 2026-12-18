@@ -200,9 +200,10 @@ test('P3-A：进入书盟网站展示真实数据，返回不改变游戏状态'
   await expect(site.getByText('黑猫文库')).toHaveCount(0)
   await expect(site.getByText('风行中文网')).toHaveCount(0)
 
-  // 未生成的榜单与空动态使用空状态，不填充演示数据
-  await expect(site.getByText(/本站榜单尚未生成/)).toBeVisible()
-  await expect(site.getByText(/本站暂无站内动态/)).toBeVisible()
+  await expect(site.getByRole('heading', { name: '编辑推荐' })).toBeVisible()
+  await expect(site.getByText('榜单暂未更新。', { exact: true })).toBeVisible()
+  await expect(site.getByText('站内动态', { exact: true })).toHaveCount(0)
+  await expect(site.getByText('老牌长篇商业订阅大站', { exact: true })).toHaveCount(0)
 
   // 层级低于游戏内必须优先处理的弹窗
   expect(await site.evaluate((el) => getComputedStyle(el).zIndex)).toBe('40')
@@ -290,8 +291,41 @@ test('P3-A：跨日后重新进入网站展示最新榜单与动态', async ({ p
 
   // 榜单按本站真实数量渲染，且不展示算法分
   await expect(site.getByTestId('site-leaderboard')).toHaveCount(expectedBoards)
-  await expect(site.getByText(/本站榜单尚未生成/)).toHaveCount(0)
-  await expect(site.getByText(/非真实订阅、月票或推荐票统计/)).toBeVisible()
+  await expect(site.getByText('榜单暂未更新。', { exact: true })).toHaveCount(0)
+  await expect(site.getByText(/按游戏内平台算法|站内动态/)).toHaveCount(0)
+})
+
+test('书盟首页与网文江湖读取新建 v3 世界的日结，并在刷新后恢复', async ({ page }, testInfo) => {
+  await page.goto('/')
+  await page.getByPlaceholder('例如：第一世界').fill('书盟 v3 验收')
+  await page.getByRole('button', { name: '创建 v3 世界' }).click()
+  await page.getByRole('button', { name: '选择此路线' }).click()
+
+  // 走真实工坊与日结，避免用 v2 夹具或直接注入平台榜单。
+  await page.getByRole('button', { name: /开启全新商业连载/ }).click()
+  const workshop = page.getByRole('dialog').filter({ hasText: '新书立项' })
+  await workshop.getByPlaceholder(/输入书名/).fill('旧城异闻录')
+  await workshop.getByRole('button', { name: '在 书盟中文网 开书', exact: true }).click()
+  for (let slot = 0; slot < 3; slot++) await advanceSlotOrDay(page)
+  await expect(page.getByText(/第\s*1\s*年 · 第\s*2\s*天/).first()).toBeVisible()
+
+  const panel = page.locator('.card').filter({ hasText: '网文江湖' }).first()
+  await expect(panel.getByTestId('work-row').first()).toBeVisible()
+  const site = page.getByTestId('novel-site')
+  const openSite = () => page.getByRole('button', SITE_ENTRY).click()
+  await openSite()
+  await expect(site.getByTestId('site-book-card').first()).toBeVisible()
+  await expect(site.getByTestId('site-leaderboard')).toHaveCount(4)
+  await expect(site.getByText('旧城异闻录', { exact: true })).toHaveCount(0)
+  await expect(site.getByText(/主动私信你|站内动态|按游戏内平台算法/)).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('zhongdian-v3-day2.png') })
+
+  const titles = await site.getByTestId('site-book-card').getByRole('heading').allTextContents()
+  await page.reload()
+  await expect(site).toHaveCount(0)
+  await openSite()
+  await expect(site.getByTestId('site-leaderboard')).toHaveCount(4)
+  expect(await site.getByTestId('site-book-card').getByRole('heading').allTextContents()).toEqual(titles)
 })
 
 test('P3-A：刷新页面后网站访问状态不保留，游戏正常恢复', async ({ page }) => {
@@ -310,7 +344,7 @@ test('P3-A：刷新页面后网站访问状态不保留，游戏正常恢复', a
   ).toHaveCount(0)
 })
 
-test('P3-A：四种视口下无横向溢出，页头与返回按钮可见', async ({ page }) => {
+test('P3-A：四种视口下无横向溢出，页头与返回按钮可见', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   await seedWorld(page)
   await startWriterRun(page)
@@ -388,7 +422,7 @@ test('P3-A：四种视口下无横向溢出，页头与返回按钮可见', asyn
     }
 
     await page.screenshot({
-      path: `p3a-screenshots/zhongdian-home-${viewport.name}.png`,
+      path: testInfo.outputPath(`zhongdian-home-${viewport.name}.png`),
       fullPage: false,
     })
   }

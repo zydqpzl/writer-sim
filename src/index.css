@@ -64,12 +64,8 @@
   }
 }
 
-/* 低高度（手机横屏）下压缩网站装饰区域与头部留白 */
+/* 手机横屏下压缩网站头部留白 */
 @media (max-height: 560px) {
-  .site-hero {
-    display: none;
-  }
-
   .site-header {
     padding-top: 0.25rem;
     padding-bottom: 0.25rem;

@@ -1178,7 +1178,6 @@ function keyWarnings(): string[] {
     const site = await render(
       React.createElement(NovelSiteOverlay, {
         platformId: 'ZHONGDIAN',
-        day: hook.current.state.day,
         source,
         projects,
         onClose: () => {},

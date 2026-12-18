@@ -69,14 +69,6 @@ export const SITE_BOARD_TITLES: Record<BoardType, string> = {
   RECOMMEND: '推荐热度榜',
 }
 
-/** 每个榜单一句话口径说明 */
-export const SITE_BOARD_HINTS: Record<BoardType, string> = {
-  READING: '按平台算法热度与更新体量排序',
-  NEW_BOOK: '按平台算法热度与新书扶持排序',
-  MONTHLY_TICKET: '按平台算法热度与追读表现排序，非真实月票统计',
-  RECOMMEND: '按平台算法热度与商业、话题表现排序',
-}
-
 /**
  * 取本站已存在的榜单，并按公开作品集合过滤条目。
  * - 只保留能对应到本站公开作品（getSiteBooks）的条目，未上架/已弃更/非本站作品一律不公开；
