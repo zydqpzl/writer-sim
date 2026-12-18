@@ -501,7 +501,7 @@ test('P2：四个开放平台按序可用，风行不出现在普通及新书入
   await writerDialog.waitFor({ state: 'hidden' })
   await expect(page.getByText(/新书立项：.*（松果小说）/)).toBeVisible()
 
-  await page.getByRole('button', { name: /写作\s*\/\s*更新\s*\/\s*完本/ }).click()
+  await page.getByRole('button', { name: '打开写作工坊', exact: true }).click()
   const activeProjectDialog = page.getByRole('dialog').filter({ hasText: '写作工坊' })
   await expect(activeProjectDialog.getByText('松果小说', { exact: true })).toBeVisible()
   await expect(activeProjectDialog.getByText('写作策略', { exact: true })).toBeVisible()
@@ -557,7 +557,7 @@ test('P2：黑猫可开书，恢复的风行活跃旧作保留工坊且浏览回
     ecosystemPanel.getByRole('button', { name: '风行中文网', exact: true }),
   ).toHaveCount(0)
 
-  await page.getByRole('button', { name: /写作\s*\/\s*更新\s*\/\s*完本/ }).click()
+  await page.getByRole('button', { name: '打开写作工坊', exact: true }).click()
   const activeProjectDialog = page.getByRole('dialog').filter({ hasText: '写作工坊' })
   await expect(activeProjectDialog.getByText('风行中文网', { exact: true })).toBeVisible()
   await expect(activeProjectDialog.getByText('写作策略', { exact: true })).toBeVisible()
