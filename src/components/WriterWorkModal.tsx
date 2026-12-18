@@ -59,6 +59,7 @@ interface Props {
   onApplyStrategy: (actionId: string) => void
   onInjectInspiration: (inspirationId: string) => void
   onHomageMeme: (memeId: string) => void
+  onPublishDraft: () => void
   onCompleteProject: () => void
   onAbandonProject: () => void
 }
@@ -172,6 +173,7 @@ export default function WriterWorkModal({
   onApplyStrategy,
   onInjectInspiration,
   onHomageMeme,
+  onPublishDraft,
   onCompleteProject,
   onAbandonProject,
 }: Props) {
@@ -441,6 +443,19 @@ export default function WriterWorkModal({
                       </div>
                     </div>
                   </div>
+
+                  {selectedPlatformId === 'ZHONGDIAN' && (
+                    <label className="grid gap-1 text-xs font-medium text-slate-700">
+                      作品简介（选填）
+                      <textarea
+                        value={draft.synopsis ?? ''}
+                        onChange={(e) => setDraft((d) => ({ ...d, synopsis: e.target.value }))}
+                        rows={2}
+                        maxLength={300}
+                        className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                      />
+                    </label>
+                  )}
 
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">主题材</label>
@@ -805,7 +820,9 @@ export default function WriterWorkModal({
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-700">{projectPlatform.name}</span>
                   <span className={`chip ${STAGE_CHIP[activeProject.stage]}`}>
-                    {STAGE_LABELS[activeProject.stage]}
+                    {activeProject.stage === 'CONCEPT' && activeProject.publication
+                      ? activeProject.publication.firstPublishedDay !== undefined ? '连载中' : '待发布'
+                      : STAGE_LABELS[activeProject.stage]}
                   </span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2 text-slate-500">
@@ -816,17 +833,37 @@ export default function WriterWorkModal({
                   <span>· {GIMMICK_BY_ID[activeProject.gimmick].name}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-slate-500">
-                  <span>{(activeProject.wordCount / 10000).toFixed(1)} 万字</span>
+                  <span>{activeProject.wordCount.toLocaleString('zh-CN')} 字</span>
                   <span>·</span>
-                  <span>{activeProject.totalChapters} 章</span>
+                  <span>{activeProject.publication && '已发布 '}{activeProject.totalChapters} 章</span>
                   <span>·</span>
-                  <span>追读 {(activeProject.readerRetention * 100).toFixed(1)}%</span>
+                  <span>{activeProject.publication && !activeProject.signed ? '未签约' : `追读 ${(activeProject.readerRetention * 100).toFixed(1)}%`}</span>
                   {activeProject.blackHorseTriggered && (
                     <span className="chip bg-violet-50 text-violet-700">黑马潜能</span>
                   )}
                 </div>
               </div>
 
+              {activeProject.publication && (
+                <section className="rounded-xl border border-slate-200 p-3 text-xs" aria-label="草稿与发布">
+                  <div className="font-semibold text-slate-700">草稿与发布</div>
+                  <p className="mt-1 text-slate-600">
+                    待发布草稿 {activeProject.publication.draftWords.toLocaleString('zh-CN')} 字
+                    {activeProject.publication.firstPublishedDay === undefined ? ' · 尚未公开' : ' · 公开连载中'}
+                  </p>
+                  {activeProject.publication.review ? (
+                    <p className="mt-2 text-slate-600">
+                      首章审核中，预计第 {activeProject.publication.review.dueDay} 天公开。你可以继续写下一章。
+                    </p>
+                  ) : (
+                    <button type="button" onClick={onPublishDraft}
+                      disabled={activeProject.publication.draftWords === 0}
+                      className="mt-2 rounded-lg bg-brand-500 px-3 py-1.5 text-white disabled:opacity-50">
+                      {activeProject.publication.firstPublishedDay === undefined ? '提交首章审核' : '发布这一章'}
+                    </button>
+                  )}
+                </section>
+              )}
               {/* 作品操作 */}
               <section>
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
@@ -837,6 +874,7 @@ export default function WriterWorkModal({
                     <button
                       type="button"
                       onClick={onCompleteProject}
+                      disabled={(activeProject.publication?.draftWords ?? 0) > 0}
                       className="rounded-lg bg-emerald-100 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-200"
                     >
                       完结本书

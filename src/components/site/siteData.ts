@@ -30,7 +30,7 @@ export type SiteBook = ShowcaseShelfBook
 /** 整数字数展示 */
 export function formatWordCount(wordCount: number): string {
   if (wordCount >= 10_000) return `${(wordCount / 10_000).toFixed(1)} 万字`
-  return `${Math.max(0, Math.round(wordCount))} 字`
+  return `${Math.max(0, Math.round(wordCount)).toLocaleString('zh-CN')} 字`
 }
 
 /**

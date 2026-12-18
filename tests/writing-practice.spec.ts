@@ -24,6 +24,7 @@ for (const author of [
       const { state } = save
       const book = state.careerProjects[0]
       Object.assign(book, { totalChapters: 2, wordCount: 6000 })
+      book.publication.firstPublishedDay = state.day
       Object.assign(state.authorProfile.skills, {
         writingSpeed: author.speed, prose: author.prose, structure: author.structure,
       })
@@ -46,6 +47,12 @@ for (const author of [
     await expect(rush).toContainText(author.rushWords.toLocaleString('zh-CN'))
     await expect(refine).toContainText(author.refineEffect)
     await rush.click()
+    await expect.poll(async () => (await readSave())?.state.careerProjects[0]?.publication.draftWords)
+      .toBe(author.rushWords)
+    expect((await readSave()).state.careerProjects[0].wordCount).toBe(6000)
+    await page.getByRole('button', { name: '打开写作工坊' }).click()
+    await workshop.getByRole('button', { name: '发布这一章' }).click()
+    await workshop.getByRole('button', { name: '关闭', exact: true }).last().click()
     await expect.poll(async () => (await readSave())?.state.careerProjects[0]?.wordCount)
       .toBe(6000 + author.rushWords)
     const updated = (await readSave()).state

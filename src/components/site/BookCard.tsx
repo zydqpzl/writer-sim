@@ -2,7 +2,7 @@
 import { coverInitial, coverStyleFor, formatWordCount } from './siteData'
 import type { SiteBook } from './siteData'
 
-export default function BookCard({ book }: { book: SiteBook }) {
+export default function BookCard({ book, onOpen }: { book: SiteBook; onOpen?: () => void }) {
   const cover = coverStyleFor(book.key)
 
   return (
@@ -25,7 +25,7 @@ export default function BookCard({ book }: { book: SiteBook }) {
             className="truncate text-[13px] font-semibold leading-snug text-slate-800"
             title={book.title}
           >
-            {book.title}
+            {onOpen ? <button type="button" onClick={onOpen} className="text-left hover:underline">{book.title}</button> : book.title}
           </h3>
           <p className="mt-0.5 truncate text-[11px] text-slate-500">
             {book.author}

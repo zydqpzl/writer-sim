@@ -396,6 +396,7 @@ export interface ExecutionCheckResult {
 
 /** 新书立项数据包 */
 export interface BookCreationDraft {
+  synopsis?: string
   penName: string
   title: string
   genre: MainGenre
@@ -407,11 +408,20 @@ export interface BookCreationDraft {
   styleTraits?: string[]
 }
 
+export interface WriterPublication {
+  synopsis: string
+  draftWords: number
+  draftQuality: number
+  review?: { dueDay: number; words: number; quality: number }
+  firstPublishedDay?: number
+}
+
 /** 网络作家项目 */
 export interface WriterProject extends CareerProject {
   professionType: 'WRITER'
   /** 发书平台 */
   platformId: import('./platform').NovelPlatformId
+  publication?: WriterPublication
   stage: WriterStage
   /** 笔名 */
   penName: string
