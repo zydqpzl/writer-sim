@@ -98,6 +98,7 @@ export default function App() {
     settleEnding,
     startWriterProject,
     applyWriterStrategy,
+    chooseWritingSpecialty,
     completeActiveWriterProject,
     abandonActiveWriterProject,
     enableWaterMode,
@@ -1085,6 +1086,9 @@ export default function App() {
           <aside className="flex h-full flex-col gap-4 overflow-y-auto pr-1 lg:col-span-3">
             <AuthorArchivePanel
               stats={state.stats}
+              authorProfile={authorProfile}
+              activeTraits={state.activeTraits}
+              onLearnSpecialty={chooseWritingSpecialty}
               activeProject={activeProject}
               writerCareerProfile={state.writerCareerProfile}
               pathSnapshot={pathSnapshot}

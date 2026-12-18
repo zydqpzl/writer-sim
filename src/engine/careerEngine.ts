@@ -1,3 +1,4 @@
+import { DEFAULT_WRITING_SPEED, planWritingAction, recordWritingPractice, usesWritingPractice } from './writingPractice'
 // CareerEngine：通用主业结算与发酵核心
 
 import type {
@@ -132,6 +133,7 @@ export function createEmptyWriterCareerProfile(): WriterCareerProfile {
 /** 创建默认五维技能（全 20，无专精） */
 export function createDefaultAuthorSkills(): AuthorSkills {
   return {
+    writingSpeed: DEFAULT_WRITING_SPEED,
     prose: 20,
     pacing: 20,
     structure: 20,
@@ -1411,6 +1413,12 @@ export function applyWriterAction(
     }
   }
 
+  if (state?.authorProfile) {
+    action = planWritingAction(action, state.authorProfile, state.stats.energy)
+  }
+  const practicedWriting = usesWritingPractice(action)
+  const earlyPractice = practicedWriting && project.stage === 'CONCEPT'
+
   const logs: string[] = []
   let next: WriterProject = { ...project }
 
@@ -1432,7 +1440,7 @@ export function applyWriterAction(
   const executionCheck = checkExecutionCapacity(next.complexity, next.executionCapacity)
   next.quality = clamp(next.quality * executionCheck.qualityMultiplier, 0, 100)
   next.readerRetention = clamp(next.readerRetention + executionCheck.retentionDelta, 0, 1)
-  if (executionCheck.readerComment && rng() < 0.5) {
+  if (!earlyPractice && executionCheck.readerComment && rng() < 0.5) {
     logs.push(`本章说：${executionCheck.readerComment}`)
   }
 
@@ -1452,8 +1460,8 @@ export function applyWriterAction(
   next.wordOfMouth = updateWordOfMouth(next, action, executionCheck)
 
   // 6. 慢热逆袭检测
-  const breakthrough = checkSlowBurnBreakthrough(next, rng)
-  if (breakthrough.triggered) {
+  const breakthrough = earlyPractice ? null : checkSlowBurnBreakthrough(next, rng)
+  if (breakthrough?.triggered) {
     next.metrics = {
       ...next.metrics,
       currentHype: clamp(next.metrics.currentHype + breakthrough.hypeBoost, 0, 100),
@@ -1469,8 +1477,8 @@ export function applyWriterAction(
   }
 
   // 7. 一夜爆火检测
-  const viral = checkOvernightViral(next, action, rng)
-  if (viral.triggered) {
+  const viral = earlyPractice ? null : checkOvernightViral(next, action, rng)
+  if (viral?.triggered) {
     next.isViralSurge = true
     next.viralSurgeDays = viral.durationDays
     next.metrics = {
@@ -1531,7 +1539,7 @@ export function applyWriterAction(
   }
 
   // 13. 读者本章说（平台 + 策略 + 梗 + 状态驱动）
-  if (action.strategy !== 'META') {
+  if (action.strategy !== 'META' && !earlyPractice) {
     const comment = generateReaderComment(next, platform, action.strategy, rng)
     logs.push(`本章说：${comment}`)
   }
@@ -1539,10 +1547,15 @@ export function applyWriterAction(
   // 14. 作者五维技能成长（履历决定文风，写作淬炼进化）
   let authorProfile: AuthorProfile | undefined
   if (action.strategy !== 'META' && state?.authorProfile) {
-    const grownSkills = growAuthorSkills(action, state.authorProfile.skills)
+    const practicedProfile = practicedWriting
+      ? recordWritingPractice(state.authorProfile, action, currentDay)
+      : { ...state.authorProfile, skills: growAuthorSkills(action, state.authorProfile.skills) }
+    if (practicedWriting) {
+      logs.push(`【${action.name}】写了 ${action.wordCountAdd.toLocaleString('zh-CN')} 字。`)
+    }
     const completedBooks = state.writerCareerProfile?.totalCompletedBooks ?? 0
     const evolved = checkAuthorEvolution(
-      { ...state.authorProfile, skills: grownSkills },
+      practicedProfile,
       completedBooks,
     )
     authorProfile = evolved.profile

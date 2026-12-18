@@ -1,3 +1,5 @@
+import { learnWritingSpecialty } from '../engine/writingPractice'
+import type { WritingSpecialtyId } from '../types/career'
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ActionDef,
@@ -2855,6 +2857,13 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   )
 
   /** 对当前进行中的小说执行一个写作策略动作 */
+  const chooseWritingSpecialty = (id: WritingSpecialtyId) => {
+    const authorProfile = learnWritingSpecialty(state.authorProfile, id)
+    if (authorProfile === state.authorProfile) return
+    requestAutoSave(requestIdentity)
+    setState({ ...state, authorProfile })
+  }
+
   const applyWriterStrategy = useCallback(
     (actionId: string) => {
       if (state.actedThisSlot) return
@@ -2870,6 +2879,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
 
       const action = WRITER_ACTION_BY_ID[actionId]
       if (!action) return
+      const phases = Array.isArray(action.phaseRequired) ? action.phaseRequired : [action.phaseRequired]
+      if (!phases.includes(project.phase)) return
 
       const maxE = computeMaxEnergy(state)
       const maxS = computeMaxStress(state)
@@ -4533,6 +4544,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     // CareerEngine：网络作家
     startWriterProject,
     applyWriterStrategy,
+    chooseWritingSpecialty,
     completeActiveWriterProject,
     abandonActiveWriterProject,
     // 骚操作

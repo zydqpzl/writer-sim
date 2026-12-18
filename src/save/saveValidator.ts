@@ -856,6 +856,30 @@ function validateAuthorProfile(
       if (!isValidNumber(value.skills[field])) errors.push({ path: `${basePath}.skills.${field}`, message: '必须是有效数字' })
     }
     validateNumberRecord(value.skills.domainKnowledge, errors, `${basePath}.skills.domainKnowledge`)
+    const speed = value.skills.writingSpeed
+    if (speed !== undefined && (!isValidNumber(speed) || Number(speed) < 0 || Number(speed) > 100)) {
+      errors.push({ path: `${basePath}.skills.writingSpeed`, message: '手速必须在 0–100 之间' })
+    }
+  }
+
+  const practice = value.writingPractice
+  if (practice !== undefined) {
+    if (!isPlainObject(practice)) {
+      errors.push({ path: `${basePath}.writingPractice`, message: '写作经历必须是对象' })
+    } else {
+      for (const field of ['writingDays', 'rushDays', 'revisionDays', 'lastWritingDay', 'lastRushDay', 'lastRevisionDay'] as const) {
+        const count = practice[field]
+        if (field.startsWith('last') && count === undefined) continue
+        if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+          errors.push({ path: `${basePath}.writingPractice.${field}`, message: '必须是非负整数' })
+        }
+      }
+      if (!Array.isArray(practice.specialties)
+        || practice.specialties.some((id) => id !== 'efficient-drafting' && id !== 'plot-revision')
+        || new Set(practice.specialties).size !== practice.specialties.length) {
+        errors.push({ path: `${basePath}.writingPractice.specialties`, message: '创作专长列表无效' })
+      }
+    }
   }
 
   if (!Array.isArray(value.backgrounds)) {
