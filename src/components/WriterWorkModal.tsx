@@ -1,3 +1,4 @@
+import { planWritingAction, usesWritingPractice } from '../engine/writingPractice'
 import { useMemo, useState } from 'react'
 import { BOOK_TAGS, BOOK_TAG_BY_ID, isTagCompatibleWithGenre } from '../data/bookTags'
 import { GENRES, GENRE_BY_ID } from '../data/genres'
@@ -7,6 +8,7 @@ import { PLATFORMS } from '../data/platforms'
 import { NOVEL_STYLE_TRAITS } from '../data/novelStyleTraits'
 import {
   WRITER_ACTIONS,
+  WRITER_ACTION_BY_ID,
   generateRandomDraft,
   generateTrendFollowingDraft,
   generateWriterTitle,
@@ -173,11 +175,9 @@ export default function WriterWorkModal({
   onCompleteProject,
   onAbandonProject,
 }: Props) {
-  // 预留扩展：灵感注入 / 梗致敬
+  // 预留灵感注入
   void inspirations
-  void unlockedMemes
   void onInjectInspiration
-  void onHomageMeme
 
   const [selectedPlatformId, setSelectedPlatformId] = useState<NovelPlatformId>(platforms[0]?.id ?? 'ZHONGDIAN')
   const [setupMode, setSetupMode] = useState<SetupMode>('custom')
@@ -265,22 +265,6 @@ export default function WriterWorkModal({
     }
     return computeAlgorithmMatchScore(activeProject, projectPlatform, marketTrend)
   }, [activeProject, draft, marketTrend, boostedPreview, selectedPlatform, projectPlatform])
-
-  const activeTrendMatches = useMemo(
-    () =>
-      activeProject
-        ? getTrendMatches(activeProject, marketTrend)
-        : { genres: [], tags: [], gimmicks: [] },
-    [activeProject, marketTrend],
-  )
-  const activeTrendMatchCount =
-    activeTrendMatches.genres.length +
-    activeTrendMatches.tags.length +
-    activeTrendMatches.gimmicks.length
-
-  const projectMatchScore = activeProject
-    ? computeAlgorithmMatchScore(activeProject, projectPlatform, marketTrend)
-    : matchScore
 
   if (!isOpen) return null
 
@@ -837,23 +821,6 @@ export default function WriterWorkModal({
                   <span>{activeProject.totalChapters} 章</span>
                   <span>·</span>
                   <span>追读 {(activeProject.readerRetention * 100).toFixed(1)}%</span>
-                  <span>·</span>
-                  <span
-                    className={
-                      projectMatchScore >= 60
-                        ? 'text-emerald-600'
-                        : projectMatchScore >= 40
-                          ? 'text-amber-600'
-                          : 'text-rose-600'
-                    }
-                  >
-                    算法契合 {Math.round(projectMatchScore)}%
-                  </span>
-                  {activeTrendMatchCount > 0 && (
-                    <span className="chip bg-sky-50 text-sky-700">
-                      蹭到 {activeTrendMatchCount} 个风向
-                    </span>
-                  )}
                   {activeProject.blackHorseTriggered && (
                     <span className="chip bg-violet-50 text-violet-700">黑马潜能</span>
                   )}
@@ -892,8 +859,10 @@ export default function WriterWorkModal({
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {WRITER_ACTIONS.filter(
-                    (a) => a.strategy !== 'META' && phaseAllowed(a, activeProject),
+                    (a) => a.strategy !== 'META' && a.id !== 'writer_setup' && a.id !== 'writer_fanfiction' && phaseAllowed(a, activeProject),
                   ).map((action) => {
+                    const plan = planWritingAction(action, authorProfile, energy)
+                    const quality = plan.effects.qualityAdd ?? 0
                     const energyAfter = energy + action.cost.energy
                     const stressAfter = stress + action.cost.stress
                     const disabled = actedThisSlot || energyAfter < 0 || stressAfter > maxStress
@@ -922,10 +891,29 @@ export default function WriterWorkModal({
                           </span>
                         </div>
                         <p className="mt-1 text-[10px] text-slate-500">{action.description}</p>
+                        {usesWritingPractice(action) && (
+                          <p className="mt-1 text-[11px] text-slate-700">
+                            预计写 {plan.wordCountAdd.toLocaleString('zh-CN')} 字
+                            {action.id === 'writer_refine' && ` · 润色收益 +${quality.toFixed(1)}（文笔、结构）`}
+                            {action.id === 'writer_rush' && quality < 0 && ' · 赶稿可能影响成稿质量'}
+                          </p>
+                        )}
                       </button>
                     )
                   })}
                 </div>
+                {phaseAllowed(WRITER_ACTION_BY_ID.writer_meme_homage, activeProject)
+                  && unlockedMemes.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {unlockedMemes.map((meme) => (
+                      <button key={meme.id} type="button" disabled={actedThisSlot}
+                        onClick={() => onHomageMeme(meme.id)}
+                        className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700 disabled:opacity-50">
+                        埋旧作彩蛋 · {meme.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {!actedThisSlot && energy < 15 && (
                   <p className="mt-2 text-[11px] text-amber-600">
                     精力较低，部分策略可能无法执行。

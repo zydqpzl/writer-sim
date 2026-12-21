@@ -1,11 +1,15 @@
 import type { InspirationCard } from '../types/event'
-import type { WriterCareerProfile, WriterProject } from '../types/career'
-import type { PathSnapshot, PlayerStats } from '../types/game'
+import type { AuthorProfile, WriterCareerProfile, WriterProject, WritingSpecialtyId } from '../types/career'
+import type { PathSnapshot, PlayerStats, StatusTrait } from '../types/game'
 import type { NovelPlatformId } from '../types/platform'
+import { availableWritingPoints, DEFAULT_WRITING_SPEED, WRITING_SPECIALTIES } from '../engine/writingPractice'
 import { PLATFORMS } from '../data/platforms'
 
 interface Props {
   stats: PlayerStats
+  authorProfile: AuthorProfile
+  activeTraits: StatusTrait[]
+  onLearnSpecialty: (id: WritingSpecialtyId) => void
   activeProject?: WriterProject
   writerCareerProfile: WriterCareerProfile
   pathSnapshot: PathSnapshot
@@ -42,7 +46,6 @@ const CORE_STATS: StatItem[] = [
     color: 'text-amber-600',
     track: 'bg-amber-400',
     max: 100,
-    stage: (v, max) => `${v}/${max}`,
   },
   {
     key: 'stress',
@@ -57,22 +60,6 @@ const CORE_STATS: StatItem[] = [
       if (v >= 100) return '焦虑'
       return '正常'
     },
-  },
-  {
-    key: 'familyApproval',
-    label: '父母满意度',
-    icon: '🏠',
-    color: 'text-sky-600',
-    track: 'bg-sky-400',
-    stage: (v) => `${v}%`,
-  },
-  {
-    key: 'influence',
-    label: '职业影响力',
-    icon: '📈',
-    color: 'text-brand-600',
-    track: 'bg-brand-500',
-    stage: (v) => `${v}%`,
   },
 ]
 
@@ -112,6 +99,9 @@ const PATH_LABEL: Record<string, string> = {
 
 export default function AuthorArchivePanel({
   stats,
+  authorProfile,
+  activeTraits,
+  onLearnSpecialty,
   activeProject,
   writerCareerProfile,
   pathSnapshot,
@@ -122,6 +112,17 @@ export default function AuthorArchivePanel({
 }: Props) {
   const energyMax = maxEnergy
   const stressMax = maxStress
+  const { skills, writingPractice } = authorProfile
+  const points = availableWritingPoints(authorProfile)
+  const writingSpeed = skills.writingSpeed ?? DEFAULT_WRITING_SPEED
+  const writingSkills = [
+    { name: '文笔', value: skills.prose },
+    { name: '结构', value: skills.structure },
+    { name: '节奏', value: skills.pacing },
+    { name: '市场嗅觉', value: skills.marketInsight },
+  ]
+  const strongestSkill = writingSkills.reduce((best, skill) => skill.value > best.value ? skill : best)
+  const learned = WRITING_SPECIALTIES.filter((specialty) => writingPractice?.specialties.includes(specialty.id))
 
   // 按卡牌名聚合计数
   const grouped = inventory.reduce<
@@ -186,6 +187,52 @@ export default function AuthorArchivePanel({
         </div>
       </section>
 
+      <section className="card p-3">
+        <h2 className="mb-2 text-xs font-semibold text-slate-500">作者能力</h2>
+        <p className="text-xs text-slate-700">
+          手速 {Math.floor(writingSpeed)} · {strongestSkill.name} {Math.floor(strongestSkill.value)}
+        </p>
+        {learned.length > 0 && (
+          <p className="mt-1 text-xs text-slate-600">{learned.map((specialty) => specialty.name).join(' · ')}</p>
+        )}
+        {activeTraits.length > 0 && (
+          <p className="mt-1 text-xs text-slate-600">{activeTraits.slice(0, 2).map((trait) => trait.name).join(' · ')}</p>
+        )}
+        <details className="mt-2 text-xs text-slate-600">
+          <summary className="cursor-pointer">人物档案{points > 0 && ` · ${points} 点可用`}</summary>
+          <dl className="mt-2 grid grid-cols-2 gap-2">
+            {writingSkills.map((skill) => (
+              <div key={skill.name} className="flex justify-between gap-1">
+                <dt>{skill.name}</dt><dd>{Math.floor(skill.value)}</dd>
+              </div>
+            ))}
+          </dl>
+          {authorProfile.backgrounds.length > 0 && (
+            <p className="mt-2">履历 · {authorProfile.backgrounds.map((background) => background.name).join('、')}</p>
+          )}
+          <p className="mt-2">父母满意度 {Math.round(stats.familyApproval)}% · 职业影响力 {Math.round(stats.influence)}%</p>
+          <p className="mt-3 font-medium">创作专长 · {points} 点可用</p>
+          <p className="mt-1">已练习 {writingPractice?.writingDays ?? 0} 天，使用「照常写」「赶稿加写」或「回头打磨」，累计每 12 天得 1 点。</p>
+          {WRITING_SPECIALTIES.map((specialty) => {
+            const hasSpecialty = learned.includes(specialty)
+            const eligible = writingPractice && specialty.eligible(skills, writingPractice)
+            return (
+              <div key={specialty.id} className="mt-2 border-t border-slate-100 pt-2">
+                <p className="font-medium">{specialty.name}{hasSpecialty && ' · 已掌握'}</p>
+                <p className="mt-1">{specialty.effect}。{!hasSpecialty && specialty.requirement + '。'}</p>
+                {!hasSpecialty && (
+                  <button type="button" disabled={!eligible || points < 1}
+                    onClick={() => onLearnSpecialty(specialty.id)}
+                    className="mt-1 rounded bg-brand-100 px-2 py-1 text-brand-700 disabled:opacity-50">
+                    培养{specialty.name}（1 点）
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </details>
+      </section>
+
       {/* 当前作品档案 */}
       <section className="card p-3">
         <div className="mb-2 flex items-center justify-between">
@@ -232,9 +279,9 @@ export default function AuthorArchivePanel({
 
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
-                <span className="text-slate-400">粉丝</span>
+                <span className="text-slate-400">角色粉丝</span>
                 <span className="ml-1.5 font-semibold text-violet-600">
-                  {stats.fans.toLocaleString('zh-CN')}
+                  {Math.round(stats.fans).toLocaleString('zh-CN')}
                 </span>
               </div>
               <div className="rounded-lg bg-slate-50 px-2.5 py-1.5">
@@ -252,65 +299,12 @@ export default function AuthorArchivePanel({
               </span>
             </div>
 
-            {activeProject.performanceForecast && (
-              <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">评测预估带</span>
-                  {activeProject.forecastInvalidated && (
-                    <span className="chip bg-amber-100 text-amber-700 text-[10px]">
-                      已失效 / 已重算
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 font-medium">
-                  <span className="text-slate-700">
-                    {activeProject.performanceForecast.conservative}–
-                    {activeProject.performanceForecast.median}–
-                    {activeProject.performanceForecast.optimistic}
-                  </span>
-                  {activeProject.actualPerformance !== undefined ? (
-                    <>
-                      <span className="text-slate-400">→</span>
-                      <span
-                        className={
-                          activeProject.forecastDeviation?.outcome === 'overperform'
-                            ? 'text-emerald-600'
-                            : activeProject.forecastDeviation?.outcome === 'underperform'
-                              ? 'text-rose-600'
-                              : 'text-slate-700'
-                        }
-                      >
-                        实绩 {activeProject.actualPerformance}
-                      </span>
-                      {activeProject.forecastDeviation && (
-                        <span
-                          className={
-                            activeProject.forecastDeviation.outcome === 'overperform'
-                              ? 'text-emerald-600'
-                              : activeProject.forecastDeviation.outcome === 'underperform'
-                                ? 'text-rose-600'
-                                : 'text-slate-500'
-                          }
-                        >
-                          ({activeProject.forecastDeviation.deviationPct > 0 ? '+' : ''}
-                          {activeProject.forecastDeviation.deviationPct}% ·{' '}
-                          {activeProject.forecastDeviation.label})
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-slate-400">带外将记入评测偏差</span>
-                  )}
-                </div>
-              </div>
-            )}
-
             <button
               type="button"
               onClick={onOpenWriterWork}
               className="w-full rounded-lg bg-brand-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-brand-600"
             >
-              ✍️ 写作 / 更新 / 完本
+              打开写作工坊
             </button>
           </div>
         )}
@@ -378,7 +372,7 @@ export default function AuthorArchivePanel({
           <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-center">
             <div className="text-[10px] text-slate-400">累计粉丝</div>
             <div className="text-sm font-semibold text-violet-600">
-              {totalFans.toLocaleString('zh-CN')}
+              {Math.round(totalFans).toLocaleString('zh-CN')}
             </div>
           </div>
         </div>
@@ -403,7 +397,7 @@ export default function AuthorArchivePanel({
                       {Math.round(p.totalRevenue).toLocaleString('zh-CN')} 元
                     </span>
                     <span className="text-violet-600">
-                      {p.totalFans.toLocaleString('zh-CN')} 粉
+                      {Math.round(p.totalFans).toLocaleString('zh-CN')} 粉
                     </span>
                   </div>
                 </div>

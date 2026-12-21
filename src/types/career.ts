@@ -598,6 +598,8 @@ export type AuthorEvolutionStage =
 
 /** 作者五维核心能力（0-100） */
 export interface AuthorSkills {
+  /** 旧存档缺省时沿用新人手速。 */
+  writingSpeed?: number
   /** 文笔力：画面感、文采、情感描写 */
   prose: number
   /** 节奏感：黄金三章、高潮掌控、追读粘性 */
@@ -658,10 +660,23 @@ export interface BackgroundTag {
   }
 }
 
+export type WritingSpecialtyId = 'efficient-drafting' | 'plot-revision'
+
+export interface WritingPractice {
+  writingDays: number
+  rushDays: number
+  revisionDays: number
+  lastWritingDay?: number
+  lastRushDay?: number
+  lastRevisionDay?: number
+  specialties: WritingSpecialtyId[]
+}
+
 /** 玩家作者档案 */
 export interface AuthorProfile {
   penName: string
   skills: AuthorSkills
+  writingPractice?: WritingPractice
   /** 玩家拥有的身份履历（可随游戏人生不断丰富） */
   backgrounds: BackgroundTag[]
   evolutionStage: AuthorEvolutionStage
