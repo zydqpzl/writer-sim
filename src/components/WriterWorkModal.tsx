@@ -5,6 +5,7 @@ import { GENRES, GENRE_BY_ID } from '../data/genres'
 import { GIMMICKS, GIMMICK_BY_ID } from '../data/gimmicks'
 import { getTrendMatches } from '../data/marketTrends'
 import { PLATFORMS } from '../data/platforms'
+import { supportsDraftPublication } from '../data/publicationRules'
 import { NOVEL_STYLE_TRAITS } from '../data/novelStyleTraits'
 import {
   WRITER_ACTIONS,
@@ -444,7 +445,7 @@ export default function WriterWorkModal({
                     </div>
                   </div>
 
-                  {selectedPlatformId === 'ZHONGDIAN' && (
+                  {supportsDraftPublication(selectedPlatformId) && (
                     <label className="grid gap-1 text-xs font-medium text-slate-700">
                       作品简介（选填）
                       <textarea

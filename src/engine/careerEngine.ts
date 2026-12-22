@@ -40,6 +40,7 @@ import { GENRE_BY_ID } from '../data/genres'
 import { GIMMICK_BY_ID } from '../data/gimmicks'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
 import { PLATFORMS, getPlatformAuthorRank } from '../data/platforms'
+import { getPublicationRule } from '../data/publicationRules'
 import { computeAlgorithmMatchScore } from './platformEngine'
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
 import type { NovelPlatform, NovelPlatformId } from '../types/platform'
@@ -1435,9 +1436,10 @@ export function submitOrPublishWriterDraft(project: WriterProject, day: number):
   const { draftWords, draftQuality } = publication
   const cleared = { ...publication, draftWords: 0, draftQuality: 0 }
   if (publication.firstPublishedDay === undefined) {
+    const reviewDays = getPublicationRule(project.platformId)?.reviewDays ?? 1
     return {
       ...project,
-      publication: { ...cleared, review: { dueDay: day + 1, words: draftWords, quality: draftQuality } },
+      publication: { ...cleared, review: { dueDay: day + reviewDays, words: draftWords, quality: draftQuality } },
     }
   }
 
@@ -1706,7 +1708,7 @@ export function dailyTickWriter(
     return {
       project: published,
       playerDelta: {},
-      logs: [`《${project.title}》首章审核通过，已在书盟公开连载。`],
+      logs: [`《${project.title}》首章审核通过，已在${PLATFORMS[project.platformId].name}公开连载。`],
     }
   }
 

@@ -84,6 +84,7 @@ import {
   isPlatformOpen,
 } from '../data/platforms'
 import { generateMarketTrend, tickMarketTrend } from '../data/marketTrends'
+import { supportsDraftPublication } from '../data/publicationRules'
 import {
   computeMemeHypeBoost,
   runPlatformDailyStep,
@@ -2834,9 +2835,11 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         state,
         authorProfile: state.authorProfile,
       })
-      if (platformId === 'ZHONGDIAN' && input?.draft) {
+      // 启用发表流程的平台都建立 publication；简介留空也保留草稿通道，
+      // 避免落回旧式「写作直接增加公开字数」。
+      if (supportsDraftPublication(platformId)) {
         project.publication = {
-          synopsis: input.draft.synopsis?.trim().slice(0, 300) ?? '',
+          synopsis: input?.draft?.synopsis?.trim().slice(0, 300) ?? '',
           draftWords: 0,
           draftQuality: 0,
         }
@@ -2885,7 +2888,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       careerProjects: state.careerProjects.map((entry) => entry.id === project.id ? next : entry),
     })
     log(state.day, state.slot, 'info', next.publication?.review
-      ? `《${next.title}》首章已提交审核，次日出结果。`
+      ? `《${next.title}》首章已提交审核，预计第 ${next.publication.review.dueDay} 天出结果。`
       : `《${next.title}》第 ${next.totalChapters} 章已发布。`)
     if (!project.signed && next.signed) log(state.day, state.slot, 'info', `《${next.title}》已签约。`)
     if (next.dayLaunched !== project.dayLaunched) log(state.day, state.slot, 'info', `《${next.title}》已上架。`)
