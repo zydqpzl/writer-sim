@@ -133,3 +133,25 @@ export function coverStyleFor(key: string): CoverStyle {
 export function coverInitial(title: string): string {
   return title.replace(/[《》\s]/g, '').slice(0, 2)
 }
+
+/* ============================================================
+ * S2-B：跨站共用的作品发现
+ * ============================================================ */
+
+/** 站点内统一归一化：全半角、去书名号与空白、小写 */
+export function normalizeSiteText(value: string): string {
+  return value.normalize('NFKC').replace(/[《》\s]/g, '').toLowerCase()
+}
+
+/** 按书名或作者署名匹配；query 需先经 normalizeSiteText */
+export function searchSiteBooks(
+  books: readonly SiteBook[],
+  normalizedQuery: string,
+): SiteBook[] {
+  if (!normalizedQuery) return []
+  return books.filter(
+    (book) =>
+      normalizeSiteText(book.title).includes(normalizedQuery) ||
+      normalizeSiteText(book.author).includes(normalizedQuery),
+  )
+}

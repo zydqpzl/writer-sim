@@ -18,7 +18,8 @@ for (const world of ['普通世界', 'v3 世界']) {
     const site = page.getByTestId('novel-site')
     const openSite = async () => page.getByRole('button', { name: '进入书盟中文网', exact: true }).click()
     const search = async () => {
-      await site.getByRole('searchbox', { name: '搜索书名' }).fill('《旧城异闻录》')
+      // S2-B：搜索框升级为「书名或作者」，此处只按书名查询，断言口径不变
+      await site.getByRole('searchbox', { name: '搜索书名或作者' }).fill('《旧城异闻录》')
       await site.getByRole('button', { name: '搜索', exact: true }).click()
     }
     const exitSite = async () => site.getByRole('button', { name: '返回游戏' }).click()

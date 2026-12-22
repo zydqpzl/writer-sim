@@ -24,6 +24,7 @@ import {
   getShowcaseWorks,
 } from './showcase/platformShowcase'
 import type { PlatformShowcaseSource } from './showcase/platformShowcase'
+import { isSiteAvailable } from './site/siteRegistry'
 
 interface PlatformEcosystemPanelProps {
   /** v2 或 v3 的平台生态只读来源 */
@@ -124,8 +125,8 @@ export default function PlatformEcosystemPanel({
             </span>
           </div>
 
-          {/* 独立网站入口：当前仅书盟中文网提供 */}
-          {onOpenSite && selectedPlatformId === 'ZHONGDIAN' && (
+          {/* 独立网站入口：仅对已登记站点展示（当前为书盟、松果） */}
+          {onOpenSite && isSiteAvailable(selectedPlatformId) && (
             <button
               type="button"
               onClick={() => onOpenSite(selectedPlatformId)}

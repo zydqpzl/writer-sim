@@ -1,0 +1,106 @@
+// S2-B：站点注册表
+// 只登记「已开放独立网站」的平台；未登记即不提供入口，也不渲染空壳站点。
+// 品牌色、导航与首页形态集中在此，避免站点组件里出现平台字面量。
+
+import { SITE_BOARD_ORDER } from './siteData'
+import type { BoardType, NovelPlatformId } from '../../types/platform'
+
+export interface SiteBrand {
+  /** 页头徽标字 */
+  badge: string
+  /** 站内「回首页」按钮文案 */
+  homeLabel: string
+  headerBg: string
+  headerBorder: string
+  headerText: string
+  navText: string
+  badgeBg: string
+  badgeBorder: string
+  badgeText: string
+  actionBg: string
+  actionBorder: string
+  /** 页面底色 */
+  pageBg: string
+  /** 站内主色（标题、搜索按钮、链接） */
+  accent: string
+}
+
+export interface SiteNavItem {
+  id: string
+  label: string
+}
+
+/** 首页形态：编辑推荐页 / 最小书目页 */
+export type SiteHomeKind = 'editorial' | 'catalog'
+
+export interface SiteConfig {
+  platformId: NovelPlatformId
+  brand: SiteBrand
+  nav: SiteNavItem[]
+  home: SiteHomeKind
+  /** 站内展示的榜单顺序；空数组表示不展示榜单 */
+  boardOrder: BoardType[]
+}
+
+/** 书盟中文网：保持 P3-A 以来的墨绿品牌与编辑推荐首页 */
+const ZHONGDIAN_SITE: SiteConfig = {
+  platformId: 'ZHONGDIAN',
+  brand: {
+    badge: '盟',
+    homeLabel: '书盟首页',
+    headerBg: '#123b31',
+    headerBorder: '#0b2620',
+    headerText: '#f3efe2',
+    navText: '#f0e8d6',
+    badgeBg: '#0d2a24',
+    badgeBorder: 'rgba(200, 168, 107, 0.5)',
+    badgeText: '#e6d7ae',
+    actionBg: 'rgba(13, 42, 36, 0.6)',
+    actionBorder: 'rgba(200, 168, 107, 0.45)',
+    pageBg: '#f4f1e6',
+    accent: '#123b31',
+  },
+  nav: [
+    { id: 'site-recommendations', label: '编辑推荐' },
+    { id: 'site-rankings', label: '排行榜' },
+  ],
+  home: 'editorial',
+  boardOrder: SITE_BOARD_ORDER,
+}
+
+/** 松果小说：S2 工程验证页，只做真实书目，不做人工榜单与经营数字 */
+const KUAIYUE_SITE: SiteConfig = {
+  platformId: 'KUAIYUE',
+  brand: {
+    badge: '果',
+    homeLabel: '松果首页',
+    headerBg: '#7a3c1d',
+    headerBorder: '#552710',
+    headerText: '#fdf3e3',
+    navText: '#fbe6cc',
+    badgeBg: '#5c2b14',
+    badgeBorder: 'rgba(240, 200, 150, 0.5)',
+    badgeText: '#f6d9a8',
+    actionBg: 'rgba(92, 43, 20, 0.6)',
+    actionBorder: 'rgba(240, 200, 150, 0.45)',
+    pageBg: '#fbf4e8',
+    accent: '#7a3c1d',
+  },
+  nav: [{ id: 'site-catalog', label: '全部作品' }],
+  home: 'catalog',
+  boardOrder: [],
+}
+
+/** 已开放站点：首轮只登记书盟与松果 */
+export const SITE_REGISTRY: Readonly<Partial<Record<NovelPlatformId, SiteConfig>>> = {
+  ZHONGDIAN: ZHONGDIAN_SITE,
+  KUAIYUE: KUAIYUE_SITE,
+}
+
+export function getSiteConfig(platformId: NovelPlatformId): SiteConfig | null {
+  return SITE_REGISTRY[platformId] ?? null
+}
+
+export function isSiteAvailable(platformId: NovelPlatformId): boolean {
+  return getSiteConfig(platformId) !== null
+}
