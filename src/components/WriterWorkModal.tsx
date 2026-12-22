@@ -1,5 +1,5 @@
 import { planWritingAction, usesWritingPractice } from '../engine/writingPractice'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { BOOK_TAGS, BOOK_TAG_BY_ID, isTagCompatibleWithGenre } from '../data/bookTags'
 import { GENRES, GENRE_BY_ID } from '../data/genres'
 import { GIMMICKS, GIMMICK_BY_ID } from '../data/gimmicks'
@@ -54,6 +54,8 @@ interface Props {
   maxStress: number
   actedThisSlot: boolean
   defaultPenName?: string
+  /** 打开时默认选中的平台（站内作者中心进入时固定为本站） */
+  initialPlatformId?: NovelPlatformId
   writerCareerProfile: WriterCareerProfile
   authorProfile: AuthorProfile
   onStartProject: (platformId: NovelPlatformId, draft: BookCreationDraft) => void
@@ -168,6 +170,7 @@ export default function WriterWorkModal({
   maxStress,
   actedThisSlot,
   defaultPenName = '咸鱼作者',
+  initialPlatformId,
   writerCareerProfile,
   authorProfile,
   onStartProject,
@@ -182,7 +185,7 @@ export default function WriterWorkModal({
   void inspirations
   void onInjectInspiration
 
-  const [selectedPlatformId, setSelectedPlatformId] = useState<NovelPlatformId>(platforms[0]?.id ?? 'ZHONGDIAN')
+  const [selectedPlatformId, setSelectedPlatformId] = useState<NovelPlatformId>(initialPlatformId ?? platforms[0]?.id ?? 'ZHONGDIAN')
   const [setupMode, setSetupMode] = useState<SetupMode>('custom')
   const [draft, setDraft] = useState<BookCreationDraft>(() => ({
     penName: defaultPenName,
@@ -193,6 +196,11 @@ export default function WriterWorkModal({
     isBlackHorseTarget: false,
     styleTraits: [],
   }))
+
+  // 站内作者中心进入时固定默认平台；普通入口不传该参数，保持原有选择
+  useEffect(() => {
+    if (isOpen && initialPlatformId) setSelectedPlatformId(initialPlatformId)
+  }, [isOpen, initialPlatformId])
 
   const selectedPlatform = PLATFORMS[selectedPlatformId]
   const projectPlatform = activeProject ? PLATFORMS[activeProject.platformId] : selectedPlatform

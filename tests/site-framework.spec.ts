@@ -150,11 +150,17 @@ test('S2-B：松果站展示真实公开书目，不与书盟串数据', async (
   const site = await openKuaiyueSite(page)
 
   await expect(site.getByTestId('site-title')).toHaveText('松果小说')
-  await expect(site.getByRole('heading', { name: '全部作品' })).toBeVisible()
-  await expect(site.getByTestId('site-book-card')).toHaveCount(expectedKuaiyueBooks(save))
+  // S3-A：松果首页升级为正式推荐流，「全部作品」栏目改名为「全部公开作品」
+  await expect(site.getByRole('heading', { name: '全部公开作品' })).toBeVisible()
+  await expect(
+    site.getByTestId('kuaiyue-catalog').getByTestId('site-book-card'),
+  ).toHaveCount(expectedKuaiyueBooks(save))
   expect(expectedKuaiyueBooks(save)).toBeGreaterThan(0)
 
-  // 松果最小验证页不展示人工榜单与编辑推荐，也不混入其他平台
+  // S3-A：松果有自己的真实栏目，但不复用书盟的「编辑推荐 / 排行榜」命名
+  await expect(site.getByTestId('kuaiyue-recommend')).toBeVisible()
+  await expect(site.getByTestId('kuaiyue-new-books')).toBeVisible()
+  await expect(site.getByTestId('kuaiyue-reading')).toBeVisible()
   await expect(site.getByText('编辑推荐', { exact: true })).toHaveCount(0)
   await expect(site.getByText('排行榜', { exact: true })).toHaveCount(0)
   await expect(site.getByText('书盟中文网')).toHaveCount(0)
@@ -284,7 +290,9 @@ test('S2-B：书盟与松果在四种视口下无横向溢出', async ({ page },
     expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 1)
 
     await page.screenshot({
-      path: `s2-screenshots/kuaiyue-home-${viewport.name}.png`,
+      // S3-A：松果首页已升级为正式推荐流，截图另存到 s3-screenshots，
+      // 保留 S2 提交里的历史截图不被覆盖
+      path: `s3-screenshots/kuaiyue-home-${viewport.name}.png`,
       fullPage: false,
     })
   }
@@ -296,7 +304,8 @@ test('S2-B：书盟与松果在四种视口下无横向溢出', async ({ page },
   await page.getByRole('button', { name: '进入书盟中文网', exact: true }).click()
   site = page.getByTestId('novel-site')
   await expect(site.getByRole('heading', { name: '编辑推荐' })).toBeVisible()
-  await page.screenshot({ path: 's2-screenshots/zhongdian-home-desktop-1280x720.png' })
+  // S3-A：本轮截图统一写到 s3-screenshots，committed 的 S2 历史截图保持原样
+  await page.screenshot({ path: 's3-screenshots/zhongdian-home-reference-1280x720.png' })
 
   // 保留 Playwright 自身的产物路径，便于失败复盘
   expect(testInfo.outputPath('s2-framework.png')).toContain('s2-framework.png')

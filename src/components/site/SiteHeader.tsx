@@ -6,9 +6,21 @@ interface SiteHeaderProps {
   onClose: () => void
   onHome: () => void
   isHome: boolean
+  /** 提供时展示站内作者中心入口（仅注册表启用的站点） */
+  onOpenAuthorCenter?: () => void
+  /** 当前是否已在作者中心 */
+  isAuthorCenter?: boolean
 }
 
-export default function SiteHeader({ config, siteName, onClose, onHome, isHome }: SiteHeaderProps) {
+export default function SiteHeader({
+  config,
+  siteName,
+  onClose,
+  onHome,
+  isHome,
+  onOpenAuthorCenter,
+  isAuthorCenter = false,
+}: SiteHeaderProps) {
   const { brand, nav } = config
 
   return (
@@ -60,10 +72,28 @@ export default function SiteHeader({ config, siteName, onClose, onHome, isHome }
           ))}
         </nav>
 
+        {onOpenAuthorCenter && (
+          <button
+            type="button"
+            onClick={onOpenAuthorCenter}
+            className="order-2 ml-auto flex min-h-[36px] shrink-0 items-center rounded border px-2.5 text-xs font-medium hover:opacity-90 sm:order-none sm:min-h-[38px] sm:px-3"
+            style={{
+              backgroundColor: isAuthorCenter ? brand.headerBg : brand.actionBg,
+              borderColor: brand.actionBorder,
+              color: brand.headerText,
+            }}
+          >
+            作者中心
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onClose}
-          className="order-2 ml-auto flex min-h-[36px] shrink-0 items-center rounded border px-2.5 text-xs font-medium hover:opacity-90 sm:order-none sm:min-h-[38px] sm:px-3"
+          className={[
+            'order-2 flex min-h-[36px] shrink-0 items-center rounded border px-2.5 text-xs font-medium hover:opacity-90 sm:order-none sm:min-h-[38px] sm:px-3',
+            onOpenAuthorCenter ? '' : 'ml-auto',
+          ].join(' ')}
           style={{
             backgroundColor: brand.actionBg,
             borderColor: brand.actionBorder,

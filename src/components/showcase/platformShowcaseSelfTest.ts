@@ -1199,8 +1199,8 @@ section('L. 实体身份、唯一性判定与渲染键分离（B3b 遗留缺陷�
   )
   assertEqual(
     [zdShelf[0].key, kyShelf[0].key],
-    ['npc-x#1', 'npc-x#1'],
-    'L7 跨平台重复编号被识别为重复（序号在各自平台内从 1 开始）',
+    ['npc-x#1', 'npc-x#2'],
+    'L7 跨平台重复编号的序号按世界范围固定（S3-A：不再按平台各自从 1 开始）',
   )
   assertEqual(
     zdView.entries.length,
@@ -1285,6 +1285,133 @@ section('L. 实体身份、唯一性判定与渲染键分离（B3b 遗留缺陷�
       ['npc', 'p#1'],
     ],
     'L12 跨平台重复的玩家编号不建立链接；唯一编号（含井号）仍正常反查',
+  )
+}
+
+/* ============================================================
+ * M. S3-A：展示集合切换后的渲染键稳定性与歧义编号隔离
+ * ============================================================ */
+
+section('M. 展示集合切换后的渲染键稳定性（S3-A）')
+
+{
+  // 同一编号的两本玩家作品：一本免费连载（仅公开目录可见），一本已上架（推荐候选可见）
+  const projects = [
+    makePlayerProjectFixture({
+      id: 'k',
+      platformId: 'KUAIYUE',
+      title: '免费连载作品',
+      stage: 'CONCEPT',
+      signed: false,
+      dayLaunched: undefined,
+      totalChapters: 1,
+      wordCount: 2_500,
+      publication: { synopsis: '', draftWords: 0, draftQuality: 0, firstPublishedDay: 3 },
+    }),
+    makePlayerProjectFixture({
+      id: 'k',
+      platformId: 'KUAIYUE',
+      title: '已上架作品',
+      stage: 'SERIALIZING',
+      dayLaunched: 2,
+      totalChapters: 12,
+      wordCount: 260_000,
+    }),
+  ]
+  const source = createShowcaseSourceV2({})
+  const catalog = getShowcaseShelfBooks(source, 'KUAIYUE', projects, true)
+  const candidates = getShowcaseShelfBooks(source, 'KUAIYUE', projects, false)
+
+  assertEqual(
+    catalog.map((book) => [book.title, book.key]),
+    [
+      ['已上架作品', 'project-k#2'],
+      ['免费连载作品', 'project-k#1'],
+    ],
+    'M1 公开目录（含免费连载）按世界范围序号生成展示键',
+  )
+  assertEqual(
+    candidates.map((book) => [book.title, book.key]),
+    [['已上架作品', 'project-k#2']],
+    'M2 推荐候选集合中同一作品的展示键与公开目录完全一致（不再从 1 重排）',
+  )
+  const catalogKey = catalog.find((book) => book.title === '已上架作品')?.key
+  const candidateKey = candidates.find((book) => book.title === '已上架作品')?.key
+  assert(
+    catalogKey !== undefined && catalogKey === candidateKey,
+    'M3 同一作品跨集合换集合不换键，详情不会指向另一本作品',
+  )
+}
+
+{
+  // 不同公开阶段：同一编号的 NPC 作品一本已完结（不公开）、一本在更（公开）
+  const books = [
+    makeBookV3({ id: 'n', title: '已完结编号作品', status: 'COMPLETED', wordCount: 400_000 }),
+    makeBookV3({ id: 'n', title: '在更编号作品', status: 'ACTIVE', wordCount: 200_000 }),
+  ]
+  const board = makeLeaderboardV3('ZHONGDIAN', 'RECOMMEND', 9, [
+    makeLeaderboardV3Entry('npc', 'n', 1, { title: '在更编号作品', author: '作者一号' }),
+  ])
+  const source = createShowcaseSourceV3(
+    makeEcosystemV3({ books, leaderboards: [board] }),
+  )
+  const shelf = getShowcaseShelfBooks(source, 'ZHONGDIAN', [])
+  const panelWorks = getShowcaseWorks(source, 'ZHONGDIAN')
+  const recommend = getShowcaseBoards(source, 'ZHONGDIAN', {
+    publicBooks: shelf,
+    order: ['RECOMMEND'],
+  })[0]
+
+  assertEqual(
+    shelf.map((book) => [book.title, book.key]),
+    [['在更编号作品', 'npc-n#2']],
+    'M4 只公开在更作品时展示键仍为世界范围序号，不因筛选变成 #1',
+  )
+  assertEqual(
+    panelWorks.map((work) => work.key),
+    ['npc-n#1', 'npc-n#2'],
+    'M5 生态面板同行作品使用同一套世界范围序号',
+  )
+  assertEqual(
+    recommend.entries.length,
+    0,
+    'M6 编号歧义的推荐条目不会链接到唯一公开的那一本作品',
+  )
+}
+
+{
+  // 跨平台同编号：松果站不得借用他站作品建立推荐链接
+  const books = [
+    makeBookV3({ id: 'q', platformId: 'ZHONGDIAN', title: '书盟同编号作品', wordCount: 300_000 }),
+    makeBookV3({
+      id: 'q',
+      platformId: 'KUAIYUE',
+      publishedPenName: '果站作者',
+      title: '松果同编号作品',
+      wordCount: 200_000,
+    }),
+  ]
+  const board = makeLeaderboardV3('KUAIYUE', 'READING', 9, [
+    makeLeaderboardV3Entry('npc', 'q', 1, { title: '松果同编号作品', author: '果站作者' }),
+  ])
+  const source = createShowcaseSourceV3(
+    makeEcosystemV3({ books, leaderboards: [board] }),
+  )
+  const shelf = getShowcaseShelfBooks(source, 'KUAIYUE', [])
+  const reading = getShowcaseBoards(source, 'KUAIYUE', {
+    publicBooks: shelf,
+    order: ['READING'],
+  })[0]
+
+  assertEqual(
+    shelf.map((book) => [book.title, book.key]),
+    [['松果同编号作品', 'npc-q#2']],
+    'M7 跨平台同编号时站点展示键在世界范围内唯一',
+  )
+  assertEqual(
+    reading.entries.length,
+    0,
+    'M8 跨平台歧义编号不建立榜单作品链接（不串到他站作品）',
   )
 }
 

@@ -1,9 +1,21 @@
 // P3-A：读者端书籍条目（统一尺寸文字封面 + 公开字段）
-import { coverInitial, coverStyleFor, formatWordCount } from './siteData'
-import type { SiteBook } from './siteData'
+// S3-A：封面色板由站点传入，松果使用独立的暖橙色板
+import { coverInitial, coverStyleFor, formatWordCount, ZHONGDIAN_COVER_TONES } from './siteData'
+import type { CoverTone, SiteBook } from './siteData'
 
-export default function BookCard({ book, onOpen }: { book: SiteBook; onOpen?: () => void }) {
-  const cover = coverStyleFor(book.key)
+interface BookCardProps {
+  book: SiteBook
+  onOpen?: () => void
+  /** 站点文字封面色板；缺省沿用书盟墨绿 */
+  coverTones?: readonly CoverTone[]
+}
+
+export default function BookCard({
+  book,
+  onOpen,
+  coverTones = ZHONGDIAN_COVER_TONES,
+}: BookCardProps) {
+  const cover = coverStyleFor(book.key, coverTones)
 
   return (
     <article

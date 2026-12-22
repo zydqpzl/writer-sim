@@ -2,7 +2,8 @@
 // 只登记「已开放独立网站」的平台；未登记即不提供入口，也不渲染空壳站点。
 // 品牌色、导航与首页形态集中在此，避免站点组件里出现平台字面量。
 
-import { SITE_BOARD_ORDER } from './siteData'
+import { SITE_BOARD_ORDER, KUAIYUE_COVER_TONES, ZHONGDIAN_COVER_TONES } from './siteData'
+import type { CoverTone } from './siteData'
 import type { BoardType, NovelPlatformId } from '../../types/platform'
 
 export interface SiteBrand {
@@ -30,8 +31,8 @@ export interface SiteNavItem {
   label: string
 }
 
-/** 首页形态：编辑推荐页 / 最小书目页 */
-export type SiteHomeKind = 'editorial' | 'catalog'
+/** 首页形态：编辑推荐页 / 推荐流页 */
+export type SiteHomeKind = 'editorial' | 'recommend'
 
 export interface SiteConfig {
   platformId: NovelPlatformId
@@ -40,6 +41,10 @@ export interface SiteConfig {
   home: SiteHomeKind
   /** 站内展示的榜单顺序；空数组表示不展示榜单 */
   boardOrder: BoardType[]
+  /** 本站文字封面配色（站点独立，不与其他站共用） */
+  coverTones: readonly CoverTone[]
+  /** 是否提供站内作者中心入口 */
+  authorCenter: boolean
 }
 
 /** 书盟中文网：保持 P3-A 以来的墨绿品牌与编辑推荐首页 */
@@ -66,29 +71,38 @@ const ZHONGDIAN_SITE: SiteConfig = {
   ],
   home: 'editorial',
   boardOrder: SITE_BOARD_ORDER,
+  coverTones: ZHONGDIAN_COVER_TONES,
+  // 作者中心首轮只在松果激活
+  authorCenter: false,
 }
 
-/** 松果小说：S2 工程验证页，只做真实书目，不做人工榜单与经营数字 */
+/** 松果小说：S3-A 正式推荐流首页，明亮暖橙品牌与独立封面配色 */
 const KUAIYUE_SITE: SiteConfig = {
   platformId: 'KUAIYUE',
   brand: {
     badge: '果',
     homeLabel: '松果首页',
-    headerBg: '#7a3c1d',
-    headerBorder: '#552710',
-    headerText: '#fdf3e3',
-    navText: '#fbe6cc',
-    badgeBg: '#5c2b14',
-    badgeBorder: 'rgba(240, 200, 150, 0.5)',
-    badgeText: '#f6d9a8',
-    actionBg: 'rgba(92, 43, 20, 0.6)',
-    actionBorder: 'rgba(240, 200, 150, 0.45)',
-    pageBg: '#fbf4e8',
-    accent: '#7a3c1d',
+    headerBg: '#c2410c',
+    headerBorder: '#9a3412',
+    headerText: '#fff7ed',
+    navText: '#ffedd5',
+    badgeBg: '#7c2d12',
+    badgeBorder: 'rgba(255, 237, 213, 0.55)',
+    badgeText: '#ffe8c7',
+    actionBg: 'rgba(124, 45, 18, 0.55)',
+    actionBorder: 'rgba(255, 237, 213, 0.5)',
+    pageBg: '#fff8f1',
+    accent: '#c2410c',
   },
-  nav: [{ id: 'site-catalog', label: '全部作品' }],
-  home: 'catalog',
-  boardOrder: [],
+  nav: [
+    { id: 'site-recommend', label: '热门推荐' },
+    { id: 'site-categories', label: '分类' },
+    { id: 'site-catalog', label: '全部作品' },
+  ],
+  home: 'recommend',
+  boardOrder: ['RECOMMEND', 'NEW_BOOK', 'READING'],
+  coverTones: KUAIYUE_COVER_TONES,
+  authorCenter: true,
 }
 
 /** 已开放站点：首轮只登记书盟与松果 */

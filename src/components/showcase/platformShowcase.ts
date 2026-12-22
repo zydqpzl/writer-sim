@@ -275,6 +275,23 @@ function shelfKeyOf(
 }
 
 /**
+ * 世界范围内的出现序号：按来源数组下标顺序计算，与后续「是否公开 / 是否本站」的
+ * 筛选完全无关。
+ *
+ * 若序号按筛选后的子集重新计数，同一作品在「公开目录（含免费连载）」与
+ * 「推荐候选（仅已上架）」两个集合里会得到不同展示键，从榜单跳到详情会指错作品。
+ * 序号改为世界范围固定后，同一条作品在任意展示集合中的渲染键完全一致。
+ */
+function collectStableOrdinals(ids: readonly string[]): number[] {
+  const seen = new Map<string, number>()
+  return ids.map((id) => {
+    const ordinal = (seen.get(id) ?? 0) + 1
+    seen.set(id, ordinal)
+    return ordinal
+  })
+}
+
+/**
  * 榜单条目的实体引用键：只用「条目类型 + 真实实体 ID」，不使用展示键。
  *
  * 展示键带有重复序号，不能反过来当实体引用使用；
@@ -454,20 +471,25 @@ export function getShowcaseShelfBooks(
   // 唯一性判定在世界范围（全部玩家项目 / 全部 NPC 作品，含跨平台与未公开），
   // 不能先按平台筛选再计数，否则跨平台的重复编号会被误判为唯一。
   const projectCounts = countIds(writerProjects.map((project) => project.id))
-  const projectOrdinals = new Map<string, number>()
+  // 序号同样在世界范围固定：同一作品在任何展示集合中的展示键都不变
+  const worldProjectOrdinals = collectStableOrdinals(
+    writerProjects.map((project) => project.id),
+  )
+  const projectOrdinalByIdentity = new Map<WriterProject, number>()
+  writerProjects.forEach((project, index) => {
+    projectOrdinalByIdentity.set(project, worldProjectOrdinals[index])
+  })
 
   const mine: ShowcaseShelfBook[] = platformProjects
     .filter((project) => isPubliclyLaunched(project) || (
       includeFreeSerials && project.publication?.firstPublishedDay !== undefined && project.totalChapters > 0
     ))
     .map((project) => {
-      const ordinal = (projectOrdinals.get(project.id) ?? 0) + 1
-      projectOrdinals.set(project.id, ordinal)
       return {
         key: shelfKeyOf(
           'project',
           project.id,
-          ordinal,
+          projectOrdinalByIdentity.get(project) ?? 1,
           (projectCounts.get(project.id) ?? 0) > 1,
         ),
         entityType: 'player' as const,
@@ -487,14 +509,17 @@ export function getShowcaseShelfBooks(
   const allWorks = collectNpcWorks(source)
   // 同行作品编号同样在世界范围内判定唯一性（含其他平台与已完结作品）
   const workCounts = countIds(allWorks.map((work) => work.id))
-  const platformWorks = allWorks.filter((work) => work.platformId === platformId)
-  const workOrdinals = new Map<string, number>()
+  // 序号按世界范围（全部平台、全部状态）固定，先筛选再计数会让同一作品换键
+  const worldWorkOrdinals = collectStableOrdinals(allWorks.map((work) => work.id))
 
-  const others: ShowcaseShelfBook[] = platformWorks
-    .filter((work) => PUBLIC_NPC_STATUSES.includes(work.status))
-    .map((work) => {
-      const ordinal = (workOrdinals.get(work.id) ?? 0) + 1
-      workOrdinals.set(work.id, ordinal)
+  const others: ShowcaseShelfBook[] = allWorks
+    .map((work, index) => ({ work, ordinal: worldWorkOrdinals[index] }))
+    .filter(
+      ({ work }) =>
+        work.platformId === platformId &&
+        PUBLIC_NPC_STATUSES.includes(work.status),
+    )
+    .map(({ work, ordinal }) => {
       return {
         key: shelfKeyOf(
           'npc',
@@ -710,15 +735,15 @@ export function getShowcaseWorks(
   limit = 6,
 ): ShowcaseWorkRow[] {
   const allWorks = collectNpcWorks(source)
-  const platformWorks = allWorks.filter((work) => work.platformId === platformId)
   // 唯一性判定在世界范围完成：跨平台同编号同样视为歧义
   const counts = countIds(allWorks.map((work) => work.id))
-  const ordinals = new Map<string, number>()
+  // 序号同样按世界范围固定，避免同一作品在面板与书架之间换键
+  const ordinals = collectStableOrdinals(allWorks.map((work) => work.id))
 
-  return platformWorks
-    .map((work) => {
-      const ordinal = (ordinals.get(work.id) ?? 0) + 1
-      ordinals.set(work.id, ordinal)
+  return allWorks
+    .map((work, index) => ({ work, ordinal: ordinals[index] }))
+    .filter(({ work }) => work.platformId === platformId)
+    .map(({ work, ordinal }) => {
       return {
         key: shelfKeyOf('npc', work.id, ordinal, (counts.get(work.id) ?? 0) > 1),
         entityType: 'npc' as const,
