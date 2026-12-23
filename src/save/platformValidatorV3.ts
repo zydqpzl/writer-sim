@@ -13,12 +13,13 @@
  */
 
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
-// S3-B1：作品级可选公开元数据的分类白名单（数据层提供，不依赖 UI）
-import { isKuaiyueSiteCategoryId } from '../data/siteCategories'
+// S4-B：作品级可选公开元数据按作品所属平台校验分类 ID
+import { isSiteCategoryIdForPlatform } from '../data/siteCategories'
 import type {
   BoardType,
   NPCCreatorStatus,
   NPCCreatorStyle,
+  NovelPlatformId,
 } from '../types/platform'
 import type {
   LeaderboardEntryV3,
@@ -296,13 +297,21 @@ function validateBook(
   checkRequiredKeys(value, BOOK_REQUIRED_KEYS, path, errors)
 
   // S3-B1：可选公开作品元数据；存在时才校验结构，旧作品缺失即保持未分类
+  // S4-B：分类 ID 必须属于该作品所属平台（松果与南窗不可互用）
   if (value.siteMeta !== undefined) {
     if (!isPlainObject(value.siteMeta)) {
       errors.push({ path: `${path}.siteMeta`, message: '必须是对象' })
     } else {
       checkUnknownKeys(value.siteMeta, BOOK_SITE_META_KEYS, `${path}.siteMeta`, errors)
       checkRequiredKeys(value.siteMeta, BOOK_SITE_META_KEYS, `${path}.siteMeta`, errors)
-      if (!isKuaiyueSiteCategoryId(value.siteMeta.categoryId)) {
+      const bookPlatformId =
+        typeof value.platformId === 'string' && PLATFORM_ID_SET.has(value.platformId)
+          ? (value.platformId as NovelPlatformId)
+          : null
+      if (
+        bookPlatformId !== null &&
+        !isSiteCategoryIdForPlatform(bookPlatformId, value.siteMeta.categoryId)
+      ) {
         errors.push({ path: `${path}.siteMeta.categoryId`, message: '站点分类 ID 无效' })
       }
       if (

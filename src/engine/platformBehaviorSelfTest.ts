@@ -1078,9 +1078,9 @@ for (const golden of LONG_SIMULATION_GOLDENS) {
   assert(
     main !== undefined && main.initialNpcCount === 20 && main.finalNpcCount === 26 &&
       main.addedNpcCount === 6 && main.completedCount === 0 && main.abandonedCount === 6 &&
-      main.uniqueNpcIdCount === 26 && main.ecosystemBytesInitial === 8637 &&
-      main.ecosystemBytesFinal === 23304,
-    'G 主种子逐项保留 P3-B1-A 已验收的 20→26、6 新增、6 弃更及 8637→23304 字节（S3-B1 新增作品分类与简介后重新捕获）',
+      main.uniqueNpcIdCount === 26 && main.ecosystemBytesInitial === 9048 &&
+      main.ecosystemBytesFinal === 23725,
+    'G 主种子逐项保留 P3-B1-A 已验收的 20→26、6 新增、6 弃更及 9048→23725 字节（S3-B1 松果、S4-B 南窗新增作品分类与简介后重新捕获）',
   )
   const player = LONG_SIMULATION_GOLDENS.find((golden) => golden.hasPlayerProject)
   assert(

@@ -212,7 +212,8 @@ test('S2-B：松果站支持按书名与作者搜索，并展示可信详情字�
   await expect(detail.getByRole('heading', { name: book.currentBookTitle })).toBeVisible()
   await expect(detail.getByText(`${book.name} 著`)).toBeVisible()
   await expect(detail.getByText(/连载中|已停更|已完结/)).toBeVisible()
-  await expect(detail.getByText(/字/)).toBeVisible()
+  // 字数只出现在状态行：锚定行首，避免与真实简介里出现的「字」字冲突
+  await expect(detail.getByText(/^(连载中|已停更|已完结) · [\d.,]+ 万?字/)).toBeVisible()
   // S3-B1：松果 NPC 作品带保存的简介；没有可靠简介的旧作品仍给占位，不伪造内容
   const synopsis = book.siteMeta?.synopsis
   if (synopsis) {

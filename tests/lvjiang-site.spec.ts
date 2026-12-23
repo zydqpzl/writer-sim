@@ -320,6 +320,53 @@ test('S4-A：南窗分类、搜索与详情只使用本站真实公开作品，�
   await expect(site.getByText(target.currentBookTitle, { exact: false }).first()).toBeVisible()
 })
 
+test('S4-B：南窗 NPC 作品保留真实分类与简介，分类书库按本站分类收书', async ({ page }) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  const save = await waitForSave(page, (state) => state.state.day === 1)
+  const lvjiangNpcs = save.state.platformEcosystem.npcs.filter(
+    (npc) => npc.platformId === 'LVJIANG' && ['ACTIVE', 'HIATUS'].includes(npc.status),
+  )
+  expect(lvjiangNpcs.length).toBeGreaterThan(0)
+
+  // 生成结果里每本南窗作品都带南窗合法分类与简介
+  const validCategoryIds = ['lv-urban', 'lv-realism', 'lv-mystery', 'lv-ancient', 'lv-fantasy']
+  expect(
+    lvjiangNpcs.every(
+      (npc) =>
+        npc.siteMeta !== undefined &&
+        validCategoryIds.includes(npc.siteMeta.categoryId) &&
+        npc.siteMeta.synopsis.length > 0,
+    ),
+  ).toBe(true)
+
+  const site = await openSite(page, '南窗文学城')
+  for (const categoryId of validCategoryIds) {
+    const expected = lvjiangNpcs.filter((npc) => npc.siteMeta!.categoryId === categoryId).length
+    const theme = site.locator(`[data-testid="lvjiang-theme"][data-category="${categoryId}"]`)
+    await expect(theme).toHaveAttribute('data-count', String(expected))
+    // 分类入口只按本站真实分类收书
+    await site.locator(`[data-testid="lvjiang-category"][data-category="${categoryId}"]`).click()
+    await expect(site.getByTestId('lvjiang-catalog').getByTestId('site-book-card')).toHaveCount(expected)
+  }
+  // 南窗分类条不出现松果分类名
+  for (const name of ['都市人生', '现代情感', '玄幻仙侠']) {
+    await expect(site.locator('[data-testid="lvjiang-category"]').filter({ hasText: name })).toHaveCount(0)
+  }
+
+  // 详情展示存档里保存的真实简介，而不是编造内容
+  await site.locator('[data-testid="lvjiang-category"][data-category="all"]').click()
+  const targetNpc = lvjiangNpcs[0]
+  await site.getByRole('searchbox', { name: '搜索书名或作者' }).fill(targetNpc.currentBookTitle)
+  await site.getByRole('button', { name: '搜索', exact: true }).click()
+  await site.getByTestId('site-book-card').first().getByRole('button').first().click()
+  const detail = site.getByTestId('site-work-detail')
+  await expect(detail.getByRole('heading', { name: targetNpc.currentBookTitle })).toBeVisible()
+  await expect(detail.getByText(targetNpc.siteMeta!.synopsis)).toBeVisible()
+  await expect(detail.getByText('作者暂未填写简介。')).toHaveCount(0)
+  await page.screenshot({ path: 's4-screenshots/lvjiang-detail-synopsis-1280x720.png' })
+})
+
 test('S4-A：南窗草稿不进入读者站，首章审核通过后进入公开目录且未签约仍可见', async ({ page }) => {
   await seedWorld(page)
   await startWriterRun(page)

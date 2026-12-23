@@ -19,6 +19,11 @@ import {
   KUAIYUE_PEN_NAMES,
   selectKuaiyueBookTemplate,
 } from '../data/kuaiyueContent'
+import {
+  LVJIANG_BOOK_TEMPLATES,
+  LVJIANG_PEN_NAMES,
+  selectLvjiangBookTemplate,
+} from '../data/lvjiangContent'
 import type {
   BoardType,
   NPCCreatorStyle,
@@ -146,6 +151,8 @@ export interface NpcProfileRoll {
  * S3-B1：松果改用专属笔名池与作品模板池。笔名与书名各自仍然只消耗
  * 一次随机数，排重由 selectKuaiyueBookTemplate 在一次取值内确定性顺延完成，
  * 因此随机数调用次数与顺序不变，其余平台内容池保持原样。
+ * S4-B：南窗按同一方式接入专属笔名池与模板池（16 笔名 / 20 模板），
+ * 随机调用次数、顺序与 ID 分配均不变；未配置内容池的平台继续沿用原书名池。
  */
 export function rollNpcProfile(
   platformId: NovelPlatformId,
@@ -172,14 +179,22 @@ export function rollNpcProfile(
   const useKuaiyuePool = platformId === 'KUAIYUE'
   const name = useKuaiyuePool
     ? randomPick(KUAIYUE_PEN_NAMES, rng)
-    : randomPick(NPC_NAME_POOL, rng)
-  // 一次随机取值：松果按模板池下标抽取，其余平台沿用按风格划分的书名池
+    : platformId === 'LVJIANG'
+      ? randomPick(LVJIANG_PEN_NAMES, rng)
+      : randomPick(NPC_NAME_POOL, rng)
+  // 一次随机取值：已配置内容池的平台按模板池下标抽取（排重在一次取值内完成），
+  // 其余平台沿用按风格划分的书名池
   const template = useKuaiyuePool
     ? selectKuaiyueBookTemplate(
         Math.floor(rng() * KUAIYUE_BOOK_TEMPLATES.length),
         activeTitles,
       )
-    : null
+    : platformId === 'LVJIANG'
+      ? selectLvjiangBookTemplate(
+          Math.floor(rng() * LVJIANG_BOOK_TEMPLATES.length),
+          activeTitles,
+        )
+      : null
   const title = template ? template.title : randomPick(NPC_BOOK_TITLES[style], rng)
 
   return {

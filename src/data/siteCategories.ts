@@ -7,7 +7,7 @@
 // 不修改全局题材枚举，也不实现完整十五类迁移。
 //
 // S4-A：新增南窗文学城五类题材入口。每个平台的分类各自独立，
-// 分类 ID 不得跨平台混用。
+// 分类 ID 不得跨平台混用（校验在 S4-B 起按作品所属平台执行）。
 
 import type { MainGenre } from '../types/career'
 import type { NpcBookSiteMeta, NovelPlatformId } from '../types/platform'
@@ -117,21 +117,28 @@ export function getKuaiyueCategoryName(id: string): string | undefined {
 /**
  * 校验作品级可选公开元数据。
  *
- * 只接受「已知站点分类 ID + 非空简介」的对象；
+ * 只接受「属于该作品平台已知分类的 ID + 非空简介」的对象；
+ * 松果作品不能使用南窗分类 ID，反之亦然。
  * 旧作品没有该字段时返回 false（保持未分类），不做任何猜测补写。
  */
-export function isValidNpcSiteMeta(value: unknown): value is NpcBookSiteMeta {
+export function isValidNpcSiteMeta(
+  value: unknown,
+  platformId: NovelPlatformId,
+): value is NpcBookSiteMeta {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const meta = value as Record<string, unknown>
   return (
-    isKuaiyueSiteCategoryId(meta.categoryId) &&
+    isSiteCategoryIdForPlatform(platformId, meta.categoryId) &&
     typeof meta.synopsis === 'string' &&
     meta.synopsis.trim().length > 0
   )
 }
 
 /** 迁移用：合法时返回新对象副本，非法或缺失时返回 undefined（不阻断旧档加载） */
-export function copyNpcSiteMeta(value: unknown): NpcBookSiteMeta | undefined {
-  if (!isValidNpcSiteMeta(value)) return undefined
+export function copyNpcSiteMeta(
+  value: unknown,
+  platformId: NovelPlatformId,
+): NpcBookSiteMeta | undefined {
+  if (!isValidNpcSiteMeta(value, platformId)) return undefined
   return { categoryId: value.categoryId, synopsis: value.synopsis }
 }
