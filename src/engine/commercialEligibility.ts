@@ -1,0 +1,140 @@
+// S3-B2：公共商业分发资格判定
+//
+// 目标：把「作品能否取得商业分发资格」从各展示层与经营层各自的临时判断，
+// 收敛为一份可被日结、推荐榜单候选、作者中心与写作工坊共同引用的纯函数。
+//
+// 口径：
+// - 免费广告平台（当前只有松果）且启用 publication 流程的作品：
+//   首章已公开 + 已签约 + 存在已公开章节 + 未停更，即具备资格；
+//   不要求达到二十万字上架，也不因此提前把作品推进到 LAUNCHED。
+// - 其余作品（其他平台、未启用 publication 的历史作品）完全沿用原有机制：
+//   收益资格 = 已签约；对外候选 = 已上架（dayLaunched）。
+//
+// 本模块是纯判定：不读写存档、不结算收益、不消耗随机数。
+
+import { supportsFreeAdDistribution } from '../data/commercialRules'
+import type { WriterProject } from '../types/career'
+
+/** 商业分发资格的具体原因，用于作者中心与写作工坊给出准确文案 */
+export type CommercialDistributionCode =
+  /** 已具备商业分发资格 */
+  | 'ELIGIBLE'
+  /** 首章尚未公开 */
+  | 'NO_PUBLIC_CHAPTER'
+  /** 作品尚未签约 */
+  | 'NOT_SIGNED'
+  /** 没有任何已公开章节 */
+  | 'NO_PUBLISHED_CONTENT'
+  /** 作品已停更 */
+  | 'ABANDONED'
+  /** 未启用 publication 或非免费广告平台：沿用原机制 */
+  | 'LEGACY_MECHANISM'
+
+export interface CommercialDistributionStatus {
+  code: CommercialDistributionCode
+  eligible: boolean
+  /** 简短状态词，用于卡片标签 */
+  label: string
+  /** 面向作者的一句解释 */
+  detail: string
+}
+
+/** 是否属于「免费广告 + publication」这组新口径 */
+export function usesFreeAdDistribution(project: WriterProject): boolean {
+  return project.publication !== undefined && supportsFreeAdDistribution(project.platformId)
+}
+
+/**
+ * 免费广告作品的核心资格：首章公开 + 已签约 + 有已公开章节 + 未停更。
+ *
+ * 只回答「有没有资格」，不涉及真实曝光、榜单排名或收益保证。
+ */
+function hasFreeAdEligibility(project: WriterProject): boolean {
+  const publication = project.publication
+  if (!publication) return false
+  if (project.stage === 'ABANDONED') return false
+  if (publication.firstPublishedDay === undefined) return false
+  if (!project.signed) return false
+  return project.totalChapters > 0
+}
+
+/** 免费广告作品的资格明细；非新口径作品返回 LEGACY_MECHANISM */
+export function evaluateCommercialDistribution(
+  project: WriterProject,
+): CommercialDistributionStatus {
+  if (!usesFreeAdDistribution(project)) {
+    return {
+      code: 'LEGACY_MECHANISM',
+      eligible: hasLegacyCommercialDistribution(project),
+      label: '按原机制',
+      detail: '未启用免费广告发表流程，商业规则与以前一致。',
+    }
+  }
+  const publication = project.publication
+  if (project.stage === 'ABANDONED') {
+    return { code: 'ABANDONED', eligible: false, label: '未开启', detail: '作品已停更，不再参与广告分发。' }
+  }
+  if (publication?.firstPublishedDay === undefined) {
+    return {
+      code: 'NO_PUBLIC_CHAPTER',
+      eligible: false,
+      label: '未开启',
+      detail: '首章尚未公开，公开后才能进入广告分发。',
+    }
+  }
+  if (!project.signed) {
+    return {
+      code: 'NOT_SIGNED',
+      eligible: false,
+      label: '未开启',
+      detail: '作品尚未签约，公开章节暂不参与广告分成。',
+    }
+  }
+  if (project.totalChapters <= 0) {
+    return {
+      code: 'NO_PUBLISHED_CONTENT',
+      eligible: false,
+      label: '未开启',
+      detail: '暂无已公开章节，无法进入广告分发。',
+    }
+  }
+  return {
+    code: 'ELIGIBLE',
+    eligible: true,
+    label: '已开启',
+    detail: '按真实曝光结算广告收益；没有曝光就不会产生收益。',
+  }
+}
+
+/** 原机制下的对外候选口径：已上架（dayLaunched）且未太监 */
+function hasLegacyCommercialDistribution(project: WriterProject): boolean {
+  return (
+    project.dayLaunched !== undefined &&
+    (project.stage === 'LAUNCHED' ||
+      project.stage === 'SERIALIZING' ||
+      project.stage === 'COMPLETED')
+  )
+}
+
+/**
+ * 商业分发资格（推荐 / 榜单候选、作者中心状态共用）。
+ *
+ * 新口径作品按免费广告资格判定；其余作品保持原有「已上架」口径。
+ */
+export function hasCommercialDistribution(project: WriterProject): boolean {
+  if (usesFreeAdDistribution(project)) return hasFreeAdEligibility(project)
+  return hasLegacyCommercialDistribution(project)
+}
+
+/**
+ * 广告收益结算资格。
+ *
+ * 新口径作品同上；其余作品沿用原收益门槛：
+ * - 启用 publication 的其他平台作品：签约且已上架（原判断为 signed && dayLaunched）；
+ * - 未启用 publication 的历史作品：签约即可结算（原判断为 signed）。
+ */
+export function hasAdRevenueEligibility(project: WriterProject): boolean {
+  if (usesFreeAdDistribution(project)) return hasFreeAdEligibility(project)
+  if (project.publication) return project.signed && project.dayLaunched !== undefined
+  return project.signed
+}

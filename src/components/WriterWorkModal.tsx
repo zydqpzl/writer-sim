@@ -1,4 +1,5 @@
 import { planWritingAction, usesWritingPractice } from '../engine/writingPractice'
+import { evaluateCommercialDistribution } from '../engine/commercialEligibility'
 import { useEffect, useMemo, useState } from 'react'
 import { BOOK_TAGS, BOOK_TAG_BY_ID, isTagCompatibleWithGenre } from '../data/bookTags'
 import { GENRES, GENRE_BY_ID } from '../data/genres'
@@ -204,6 +205,10 @@ export default function WriterWorkModal({
 
   const selectedPlatform = PLATFORMS[selectedPlatformId]
   const projectPlatform = activeProject ? PLATFORMS[activeProject.platformId] : selectedPlatform
+  // S3-B2：商业分发状态与日结、榜单候选共用同一份判定
+  const activeCommercial = activeProject
+    ? evaluateCommercialDistribution(activeProject)
+    : null
 
   const preview = useMemo(() => computeDraftPreview(draft), [draft])
   const complexityPreview = useMemo(() => computeNovelComplexity(draft), [draft])
@@ -860,6 +865,18 @@ export default function WriterWorkModal({
                     待发布草稿 {activeProject.publication.draftWords.toLocaleString('zh-CN')} 字
                     {activeProject.publication.firstPublishedDay === undefined ? ' · 尚未公开' : ' · 公开连载中'}
                   </p>
+                  {activeCommercial && (
+                    <p
+                      data-testid="workshop-commercial-status"
+                      data-eligible={activeCommercial.eligible ? 'true' : 'false'}
+                      className={[
+                        'mt-1 leading-relaxed',
+                        activeCommercial.eligible ? 'text-emerald-700' : 'text-slate-500',
+                      ].join(' ')}
+                    >
+                      广告分发：{activeCommercial.label} · {activeCommercial.detail}
+                    </p>
+                  )}
                   {activeProject.publication.review ? (
                     <p className="mt-2 text-slate-600">
                       首章审核中，预计第 {activeProject.publication.review.dueDay} 天公开。你可以继续写下一章。

@@ -455,6 +455,89 @@ test('S3-A：榜单与详情关联正确，跨站搜索与分类都不串数据'
   await expect(site.getByText('未找到相关作品。')).toBeVisible()
 })
 
+test('S3-B2：松果公开未签约作品不取得广告分发资格，也不被推荐榜单收录', async ({ page }) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  await waitForSave(page, (state) => state.state.day === 1)
+
+  const title = '免费阅读的第一章'
+  await createKuaiyueBook(page, title, '果壳码字人')
+
+  // 首章：打磨 1,200 字后提交审核 → 次日公开
+  await page.getByRole('button', { name: '进入下午' }).click()
+  await page.getByRole('button', { name: '打开写作工坊' }).click()
+  await workshop(page).getByRole('button', { name: /回头打磨/ }).click()
+  await page.getByRole('button', { name: '打开写作工坊' }).click()
+  await workshop(page).getByRole('button', { name: '提交首章审核' }).click()
+  await workshop(page).getByRole('button', { name: '关闭', exact: true }).last().click()
+  await page.getByRole('button', { name: '进入晚上' }).click()
+  await page.getByRole('button', { name: '打开写作工坊' }).click()
+  await workshop(page).getByRole('button', { name: /照常写/ }).click()
+  await page.getByRole('button', { name: '结束今日' }).click()
+  await expect(page.getByText(/首章审核通过，已在松果小说公开连载/)).toBeVisible()
+
+  const save = await waitForSave(
+    page,
+    (state) =>
+      state.state.careerProjects.some(
+        (project) =>
+          project.platformId === 'KUAIYUE' &&
+          project.title === title &&
+          project.publication?.firstPublishedDay !== undefined,
+      ),
+    '等待免费连载公开',
+  )
+  const project = save.state.careerProjects.find(
+    (candidate) => candidate.platformId === 'KUAIYUE' && candidate.title === title,
+  )!
+  expect(project.signed).toBe(false)
+  expect(project.dayLaunched).toBeUndefined()
+  // 公开但未签约：不结算广告收益
+  expect(Math.round(project.stats.totalRevenue)).toBe(0)
+
+  // 读者端：可以搜到、能进公开书库，但不进推荐与任何榜单
+  let site = await openKuaiyueSite(page)
+  const catalog = site.getByTestId('kuaiyue-catalog')
+  await expect(catalog.getByText(title)).toBeVisible()
+  await expect(site.getByTestId('kuaiyue-recommend').getByText(title)).toHaveCount(0)
+  await expect(site.getByTestId('kuaiyue-new-books').getByText(title)).toHaveCount(0)
+  await expect(site.getByTestId('kuaiyue-reading').getByText(title)).toHaveCount(0)
+
+  // 作者中心：如实给出「未开启」与原因
+  await site.getByRole('button', { name: '作者中心' }).click()
+  const center = site.getByTestId('site-author-center')
+  const commercial = center.getByTestId('author-commercial-status')
+  await expect(commercial).toContainText('广告分发：未开启')
+  await expect(commercial).toContainText('作品尚未签约')
+  await expect(commercial).toHaveAttribute('data-eligible', 'false')
+
+  // 写作工坊文案与之一致，完结按钮不被提前解锁
+  await center.getByRole('button', { name: '进入写作工坊' }).click()
+  const workshopStatus = page.getByTestId('workshop-commercial-status')
+  await expect(workshopStatus).toContainText('广告分发：未开启')
+  await expect(workshopStatus).toHaveAttribute('data-eligible', 'false')
+  await expect(workshop(page).getByRole('button', { name: '完结本书' })).toHaveCount(0)
+  await workshop(page).getByRole('button', { name: '关闭', exact: true }).last().click()
+
+  // 返回游戏后刷新，收益仍为 0（打开网站 / 刷新不重复结算）
+  await site.getByRole('button', { name: '返回游戏' }).click()
+  await expect(site).toHaveCount(0)
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
+  const reloaded = await waitForSave(
+    page,
+    (state) =>
+      state.state.careerProjects.some(
+        (candidate) => candidate.platformId === 'KUAIYUE' && candidate.title === title,
+      ),
+    '刷新后仍能读到作品',
+  )
+  const afterReload = reloaded.state.careerProjects.find(
+    (candidate) => candidate.platformId === 'KUAIYUE' && candidate.title === title,
+  )!
+  expect(Math.round(afterReload.stats.totalRevenue)).toBe(0)
+})
+
 test('S3-A：作者中心展示真实草稿、审核中与公开作品，读者页面没有私密信息', async ({ page }) => {
   await seedWorld(page)
   await startWriterRun(page)

@@ -34,6 +34,7 @@ import type {
   NPCInteractionV3,
   PlatformEcosystemStateV3,
 } from '../../types/platformV3'
+import { hasCommercialDistribution } from '../../engine/commercialEligibility'
 
 /* ============================================================
  * 展示数据来源：v2 / v3 明确区分
@@ -237,7 +238,12 @@ const PLAYER_STATUS_LABEL: Record<string, string> = {
   COMPLETED: '已完结',
 }
 
-/** 是否已在读者端公开（未上架项目、已太监项目均不公开） */
+/**
+ * 是否已在读者端公开（未上架项目、已太监项目均不公开）。
+ *
+ * 这是「已上架」这一传统信号，仍用于公开目录；S3-B2 起推荐与榜单候选
+ * 改由 `hasCommercialDistribution` 判定，免费广告作品签约后即可获得资格。
+ */
 export function isPubliclyLaunched(project: WriterProject): boolean {
   return (
     project.dayLaunched !== undefined &&
@@ -489,9 +495,17 @@ export function getShowcaseShelfBooks(
   })
 
   const mine: ShowcaseShelfBook[] = platformProjects
-    .filter((project) => isPubliclyLaunched(project) || (
-      includeFreeSerials && project.publication?.firstPublishedDay !== undefined && project.totalChapters > 0
-    ))
+    .filter((project) => {
+      if (includeFreeSerials) {
+        // 公开目录：已上架作品 + 符合公开条件的免费连载（含未签约）
+        return isPubliclyLaunched(project) || (
+          project.publication?.firstPublishedDay !== undefined && project.totalChapters > 0
+        )
+      }
+      // 推荐与榜单候选：S3-B2 起免费广告作品按公共商业分发资格判定，
+      // 未签约的公开作品只进公开目录，不获得商业候选资格。
+      return hasCommercialDistribution(project)
+    })
     .map((project) => {
       return {
         key: shelfKeyOf(

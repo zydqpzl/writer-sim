@@ -42,6 +42,7 @@ import { INSPIRATION_BY_ID } from '../data/inspirations'
 import { PLATFORMS, getPlatformAuthorRank } from '../data/platforms'
 import { getPublicationRule } from '../data/publicationRules'
 import { computeAlgorithmMatchScore } from './platformEngine'
+import { hasAdRevenueEligibility } from './commercialEligibility'
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
 import type { NovelPlatform, NovelPlatformId } from '../types/platform'
 import { GROWTH_CURVE_BY_ID } from '../data/growthCurves'
@@ -1235,9 +1236,14 @@ function tryLaunch(p: WriterProject, day: number): { project: WriterProject; log
       },
       readerRetention: clamp(p.readerRetention + 0.1, 0, 1),
     }
+    // S3-B2：满二十万字仍是既有经营成长里程碑，但不再等同于「开始广告收益」
+    const launchLog =
+      PLATFORMS[p.platformId].businessModel === 'FREE_AD'
+        ? `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，进入平台重点运营阶段，站内分发继续加大。`
+        : `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架！首订大战开始。`
     return {
       project: recalcWriterProgress(next),
-      log: `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架！首订大战开始。`,
+      log: launchLog,
     }
   }
   return { project: p }
@@ -1759,8 +1765,10 @@ export function dailyTickWriter(
   }
 
   // 4. 收益计算：按平台变现模型差异化 × 算法匹配度加成
+  // S3-B2：免费广告平台按「首章公开 + 已签约 + 有公开章节」判定；
+  // 其他平台与未启用 publication 的历史作品继续沿用原门槛。
   let revenue = 0
-  if (next.signed && (!next.publication || next.dayLaunched !== undefined)) {
+  if (hasAdRevenueEligibility(next)) {
     const effectiveReads = exposure * next.readerRetention
     switch (platform.businessModel) {
       case 'SUBSCRIPTION':
@@ -1806,7 +1814,11 @@ export function dailyTickWriter(
   // 刚上架的作品有首订加成
   if (next.stage === 'LAUNCHED' && next.dayLaunched === currentDay - 1) {
     revenue *= 2
-    logs.push(`《${next.title}》上架首日首订结算！`)
+    logs.push(
+      platform.businessModel === 'FREE_AD'
+        ? `《${next.title}》进入重点运营首日，平台加大站内分发。`
+        : `《${next.title}》上架首日首订结算！`,
+    )
   }
 
   // 5. 文风特质影响留存与转化

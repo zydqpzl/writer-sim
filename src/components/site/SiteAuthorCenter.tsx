@@ -7,6 +7,8 @@
 
 import { PLATFORMS } from '../../data/platforms'
 import { GENRE_BY_ID } from '../../data/genres'
+// S3-B2：商业分发状态与收益门槛共用同一份公共判定
+import { evaluateCommercialDistribution } from '../../engine/commercialEligibility'
 import type { CareerProject, WriterProject } from '../../types/career'
 import { isWriterProject } from '../../types/career'
 import type { NovelPlatformId } from '../../types/platform'
@@ -142,6 +144,7 @@ export default function SiteAuthorCenter({
           myProjects.map((project) => {
             const status = authorStatusOf(project)
             const publication = project.publication
+            const commercial = evaluateCommercialDistribution(project)
             return (
               <article
                 key={project.id}
@@ -177,6 +180,16 @@ export default function SiteAuthorCenter({
                     {Math.round(project.stats.totalRevenue).toLocaleString('zh-CN')}
                   </span>
                 </div>
+                <p
+                  data-testid="author-commercial-status"
+                  data-eligible={commercial.eligible ? 'true' : 'false'}
+                  className={[
+                    'mt-1.5 text-[11px] leading-relaxed',
+                    commercial.eligible ? 'text-emerald-700' : 'text-slate-500',
+                  ].join(' ')}
+                >
+                  广告分发：{commercial.label} · {commercial.detail}
+                </p>
                 {status.reviewText && (
                   <p data-testid="author-review" className="mt-1.5 text-[11px] text-amber-700">
                     {status.reviewText}

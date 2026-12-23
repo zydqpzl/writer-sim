@@ -58,7 +58,7 @@ export default function NovelSiteOverlay({
   const platform = PLATFORMS[platformId]
   // A. 公开作品目录：已上架作品 + 已公开的免费连载
   const searchable = getShowcaseShelfBooks(source, platformId, projects, true)
-  // B. 推荐与榜单候选：仍只按已上架作品过滤，未签约作品不获得榜单资格
+  // B. 推荐与榜单候选：按公共商业分发资格过滤（S3-B2：松果签约免费作品同样获得资格）
   const books = getShowcaseShelfBooks(source, platformId, projects)
   const selected = searchable.find((book) => book.key === selectedKey)
   const matches = searchSiteBooks(searchable, query)
