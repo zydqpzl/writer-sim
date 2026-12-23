@@ -4,7 +4,8 @@
 // - 热门推荐 / 新书发现 / 阅读热度榜：只用能对应到「已上架公开作品」的真实榜单条目，
 //   保留引擎给出的排名与顺序，不重排、不重算、不伪造分数与阅读量；
 // - 全部公开作品：公开书库，包含符合公开条件的未签约免费连载；
-// - 分类：只按玩家作品的真实题材映射，NPC 作品没有可靠题材字段，不进入分类。
+// - 分类：优先按作品自身保存的分类 ID；玩家作品按真实题材映射；
+//   无可靠分类的旧作品只进入全部作品与真实榜单，不按书名猜测。
 //
 // 栏目没有足够数据时缩减数量并给出自然空状态，不用重复作品填满界面。
 
@@ -80,7 +81,7 @@ export default function KuaiyueHomePage({
       >
         <h2 className="text-lg font-semibold text-[#9a3412]">今天读点什么</h2>
         <p className="mt-1 text-xs leading-relaxed text-[#7c2d12]/85">
-          本站公开作品 {books.length} 本 · 榜单与推荐均按站内真实数据展示
+          本站公开作品 {books.length} 本 · 免费阅读，广告分成支持作者
         </p>
       </section>
 
@@ -276,7 +277,7 @@ export default function KuaiyueHomePage({
           ))}
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-[#9a3412]/70">
-          分类按作品真实题材归入；暂未归类或题材未知的作品只出现在全部作品中。
+          分类按作品所属题材归入，暂未归类的作品只在「全部」里出现。
         </p>
       </section>
 

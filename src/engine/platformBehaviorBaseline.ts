@@ -25,8 +25,8 @@ export const INITIAL_FIRST_NPC_RANDOM_VALUES = [
   0.9947717399336398,
   0.8678729459643364,
 ]
-export const INITIAL_RAW_DIGEST = '715001ee'
-export const INITIAL_SEMANTIC_DIGEST = '707c022e'
+export const INITIAL_RAW_DIGEST = '0c40b32b'
+export const INITIAL_SEMANTIC_DIGEST = 'e8ae1e78'
 
 /** A1/A2：五平台生成顺序、全部身份与经营字段的 v2 原始结构基线。 */
 export const INITIAL_NPCS: NPCCreator[] = [
@@ -34,10 +34,10 @@ export const INITIAL_NPCS: NPCCreator[] = [
   { id: 'npc_2', name: '南窗鸽子', style: 'TURTLE', currentBookTitle: '开局惊艳然后消失', platformId: 'ZHONGDIAN', hype: 40.05992692708969, wordCount: 68293, quality: 58.30076587572694, commerciality: 60.554501810111105, memeValue: 16.222561102360487, readerRetention: 0.1419431066373363, status: 'ACTIVE', consecutiveDailyUpdates: 27, bookAgeDays: 25, relationship: 0, hasMetPlayer: false },
   { id: 'npc_3', name: '反套路先锋', style: 'SPEED_RUN', currentBookTitle: '开局签到十万个金手指', platformId: 'ZHONGDIAN', hype: 17.73379648849368, wordCount: 173305, quality: 57.53616185113788, commerciality: 42.435221385676414, memeValue: 46.972718285862356, readerRetention: 0.17754265894182025, status: 'ACTIVE', consecutiveDailyUpdates: 15, bookAgeDays: 24, relationship: 0, hasMetPlayer: false },
   { id: 'npc_4', name: '龙空战神', style: 'TURTLE', currentBookTitle: '开局惊艳然后消失', platformId: 'ZHONGDIAN', hype: 45.849420202896, wordCount: 22384, quality: 47.23708197660744, commerciality: 48.38956957682967, memeValue: 35.342047000769526, readerRetention: 0.193974561127834, status: 'ACTIVE', consecutiveDailyUpdates: 21, bookAgeDays: 29, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_5', name: '刀尖舔糖', style: 'SPEED_RUN', currentBookTitle: '全民转职：我召唤师无敌', platformId: 'KUAIYUE', hype: 43.45350406318903, wordCount: 156873, quality: 68.0752164106816, commerciality: 76.41099588666111, memeValue: 53.9637934952043, readerRetention: 0.17936453530564905, status: 'ACTIVE', consecutiveDailyUpdates: 13, bookAgeDays: 45, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_6', name: '咸鱼写手', style: 'TURTLE', currentBookTitle: '新书：这次绝对不鸽', platformId: 'KUAIYUE', hype: 57.42031279206276, wordCount: 111438, quality: 66.98374888673425, commerciality: 42.98990310356021, memeValue: 43.678472163155675, readerRetention: 0.30338307628408073, status: 'ACTIVE', consecutiveDailyUpdates: 1, bookAgeDays: 7, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_7', name: '番茄刀客', style: 'SLACKER', currentBookTitle: '三天打鱼两天晒网', platformId: 'KUAIYUE', hype: 44.34153760038316, wordCount: 121756, quality: 35.683654218912125, commerciality: 60.41007474716753, memeValue: 37.52848342526704, readerRetention: 0.285966643714346, status: 'ACTIVE', consecutiveDailyUpdates: 14, bookAgeDays: 37, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_8', name: '咸鱼写手', style: 'QUALITY_MONSTER', currentBookTitle: '赛博朋克育儿经', platformId: 'KUAIYUE', hype: 59.64646092802286, wordCount: 62135, quality: 50.75004888512194, commerciality: 82.52608857303858, memeValue: 43.84169975062832, readerRetention: 0.05917980077210814, status: 'ACTIVE', consecutiveDailyUpdates: 28, bookAgeDays: 19, relationship: 0, hasMetPlayer: false },
+  { id: 'npc_5', name: '何遇', style: 'SPEED_RUN', currentBookTitle: '我的邻居是只猫', platformId: 'KUAIYUE', hype: 43.45350406318903, wordCount: 156873, quality: 68.0752164106816, commerciality: 76.41099588666111, memeValue: 53.9637934952043, readerRetention: 0.17936453530564905, status: 'ACTIVE', consecutiveDailyUpdates: 13, bookAgeDays: 45, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'light-novel-derivative', synopsis: '三花猫会说话，还欠她三顿饭。' } },
+  { id: 'npc_6', name: '江晚灯', style: 'TURTLE', currentBookTitle: '重生后我把房贷还清了', platformId: 'KUAIYUE', hype: 57.42031279206276, wordCount: 111438, quality: 66.98374888673425, commerciality: 42.98990310356021, memeValue: 43.678472163155675, readerRetention: 0.30338307628408073, status: 'ACTIVE', consecutiveDailyUpdates: 1, bookAgeDays: 7, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'urban-life', synopsis: '从月供压顶到小有积蓄，这一次他先学会的是算账。' } },
+  { id: 'npc_7', name: '沈砚青', style: 'SLACKER', currentBookTitle: '长安十二时', platformId: 'KUAIYUE', hype: 44.34153760038316, wordCount: 121756, quality: 35.683654218912125, commerciality: 60.41007474716753, memeValue: 37.52848342526704, readerRetention: 0.285966643714346, status: 'ACTIVE', consecutiveDailyUpdates: 14, bookAgeDays: 37, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'history-classical', synopsis: '一夜之间，长安城的更鼓与人心同时乱了。' } },
+  { id: 'npc_8', name: '江晚灯', style: 'QUALITY_MONSTER', currentBookTitle: '我在城中村开便利店', platformId: 'KUAIYUE', hype: 59.64646092802286, wordCount: 62135, quality: 50.75004888512194, commerciality: 82.52608857303858, memeValue: 43.84169975062832, readerRetention: 0.05917980077210814, status: 'ACTIVE', consecutiveDailyUpdates: 28, bookAgeDays: 19, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'urban-life', synopsis: '便利店的灯整夜亮着，三十七户人家的体面与难处在这里慢慢显影。' } },
   { id: 'npc_9', name: '一夜封神', style: 'QUALITY_MONSTER', currentBookTitle: '赛博朋克育儿经', platformId: 'SUCHUAN', hype: 37.600688971579075, wordCount: 72733, quality: 37.4602286349982, commerciality: 89.54276621388271, memeValue: 47.575556667055935, readerRetention: 0.20971437508706003, status: 'ACTIVE', consecutiveDailyUpdates: 10, bookAgeDays: 42, relationship: 0, hasMetPlayer: false },
   { id: 'npc_10', name: '一夜封神', style: 'SPEED_RUN', currentBookTitle: '全民转职：我召唤师无敌', platformId: 'SUCHUAN', hype: 55.45454120263457, wordCount: 68538, quality: 51.2394340261817, commerciality: 49.88516825996339, memeValue: 39.408807368949056, readerRetention: 0.11782242173794658, status: 'ACTIVE', consecutiveDailyUpdates: 2, bookAgeDays: 24, relationship: 0, hasMetPlayer: false },
   { id: 'npc_11', name: '水文宗师', style: 'DRAMA_QUEEN', currentBookTitle: '对线三界：作者不服来战', platformId: 'SUCHUAN', hype: 28.60732669942081, wordCount: 28930, quality: 44.759962597861886, commerciality: 65.45925671979785, memeValue: 51.34104422153905, readerRetention: 0.05875075301155448, status: 'ACTIVE', consecutiveDailyUpdates: 23, bookAgeDays: 25, relationship: 0, hasMetPlayer: false },
@@ -109,10 +109,10 @@ export interface LongSimulationGolden {
 
 export const NO_PLAYER_DAILY = {
   seed: 3101,
-  rawDigest: 'e12606c8',
-  semanticDigest: '26d3b14d',
-  leaderboardDigest: '1667f014',
-  npcDigest: '9cf79f37',
+  rawDigest: 'e68d908b',
+  semanticDigest: '36e70fc3',
+  leaderboardDigest: '9440ace8',
+  npcDigest: 'fb2f7942',
   calls: 107,
   next: [0.1209192422684282, 0.06000688928179443, 0.5521885065827519, 0.5297409654594958],
   firstNpc: { id: 'npc_1', name: '一夜封神', style: 'QUALITY_MONSTER', currentBookTitle: '旧日支配者的退休生活', platformId: 'ZHONGDIAN', hype: 29.617408128231766, wordCount: 116606, quality: 76.47023515310138, commerciality: 44.57227352634072, memeValue: 22.893336680019274, readerRetention: 0.25629192338325085, status: 'ACTIVE', consecutiveDailyUpdates: 30, bookAgeDays: 53, relationship: 0, hasMetPlayer: false },
@@ -121,32 +121,25 @@ export const NO_PLAYER_DAILY = {
 
 export const PLAYER_DAILY = {
   seed: 3102,
-  rawDigest: 'e083d13a',
-  semanticDigest: '42d77e93',
-  leaderboardDigest: '42ff5a63',
-  npcDigest: 'caf8e8d7',
+  rawDigest: 'cab7e563',
+  semanticDigest: '64df538b',
+  leaderboardDigest: '61ae744b',
+  npcDigest: '0de14b9c',
   calls: 115,
   next: [0.7942332441452891, 0.28298201924189925, 0.294590248959139, 0.24975983100011945],
   firstNpc: { id: 'npc_1', name: '一夜封神', style: 'QUALITY_MONSTER', currentBookTitle: '旧日支配者的退休生活', platformId: 'ZHONGDIAN', hype: 29.267905899845065, wordCount: 114859, quality: 74.5722429419402, commerciality: 44.5102157528745, memeValue: 24.22310258820653, readerRetention: 0.25613401128910485, status: 'ACTIVE', consecutiveDailyUpdates: 30, bookAgeDays: 53, relationship: 5, hasMetPlayer: true },
-  interactions: [
-    { id: 'interaction_1', day: 2, platformId: 'ZHONGDIAN', npcId: 'npc_3', npcName: '反套路先锋', type: 'PRAISE', text: '【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”', effect: { hype: 4, retention: 0.01, relationshipDelta: 5 } },
-    { id: 'interaction_2', day: 2, platformId: 'ZHONGDIAN', npcId: 'npc_1', npcName: '一夜封神', type: 'PRAISE', text: '【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”', effect: { hype: 4, retention: 0.01, relationshipDelta: 5 } },
-  ],
-  rumors: [
-    { id: 'rumor_1', day: 2, platformId: 'HEIMAO', text: '【黑猫文库】NPC 作者「断章狗」的新书《切书证道》数据不佳，已经太监切书。', involvesPlayer: false },
-    { id: 'rumor_2', day: 2, platformId: 'ZHONGDIAN', text: '【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”', involvesPlayer: false },
-    { id: 'rumor_3', day: 2, platformId: 'ZHONGDIAN', text: '【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”', involvesPlayer: false },
-  ],
+  interactions: [{id:'interaction_1',day:2,platformId:'ZHONGDIAN',npcId:'npc_3',npcName:'反套路先锋',type:'PRAISE',text:'【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”',effect:{hype:4,retention:0.01,relationshipDelta:5}},{id:'interaction_2',day:2,platformId:'ZHONGDIAN',npcId:'npc_1',npcName:'一夜封神',type:'PRAISE',text:'【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”',effect:{hype:4,retention:0.01,relationshipDelta:5}}],
+  rumors: [{id:'rumor_1',day:2,platformId:'HEIMAO',text:'【黑猫文库】NPC 作者「断章狗」的新书《切书证道》数据不佳，已经太监切书。',involvesPlayer:false},{id:'rumor_2',day:2,platformId:'ZHONGDIAN',text:'【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”',involvesPlayer:false},{id:'rumor_3',day:2,platformId:'ZHONGDIAN',text:'【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”',involvesPlayer:false}],
 }
 
 export const MULTI_PLATFORM_RESPAWN = {
   seed: 3104,
   calls: 129,
   next: [0.9710286292247474, 0.8374256622046232, 0.23659757967106998, 0.507530398434028],
-  rawDigest: '06f67b00',
+  rawDigest: '95d2234c',
   added: [
     { id: 'npc_21', name: '键盘侠之王', style: 'SPEED_RUN', currentBookTitle: '我在修仙界送外卖', platformId: 'ZHONGDIAN', hype: 45.26664724492934, wordCount: 114684, quality: 46.50447329704184, commerciality: 68.21371980803087, memeValue: 59.659288845257834, readerRetention: 0.25620449597015976, status: 'ACTIVE', consecutiveDailyUpdates: 29, bookAgeDays: 10, relationship: 0, hasMetPlayer: false },
-    { id: 'npc_22', name: '剧情狂魔', style: 'SPEED_RUN', currentBookTitle: '开局签到十万个金手指', platformId: 'KUAIYUE', hype: 49.498243963685816, wordCount: 138150, quality: 69.7161144670099, commerciality: 57.83342113823164, memeValue: 42.50797549961135, readerRetention: 0.08801132990512997, status: 'ACTIVE', consecutiveDailyUpdates: 17, bookAgeDays: 13, relationship: 0, hasMetPlayer: false },
+    { id: 'npc_22', name: '顾南舟', style: 'SPEED_RUN', currentBookTitle: '离婚那天她升了职', platformId: 'KUAIYUE', hype: 49.498243963685816, wordCount: 138150, quality: 69.7161144670099, commerciality: 57.83342113823164, memeValue: 42.50797549961135, readerRetention: 0.08801132990512997, status: 'ACTIVE', consecutiveDailyUpdates: 17, bookAgeDays: 13, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'modern-emotion', synopsis: '一场体面的分手，两个成年人各自把生活重新拼好。' } },
   ] as NPCCreator[],
 }
 
@@ -154,7 +147,7 @@ export const SAME_PLATFORM_RESPAWN = {
   seed: 3105,
   calls: 142,
   next: [0.4503999224398285, 0.35244283825159073, 0.06635951739735901, 0.6810510067734867],
-  rawDigest: 'f0a6bd64',
+  rawDigest: '787c7cc7',
   added: [
     { id: 'npc_21', name: '龙空战神', style: 'TURTLE', currentBookTitle: '第三本了一定完本', platformId: 'ZHONGDIAN', hype: 11.549340874291957, wordCount: 14921, quality: 71.1853915671818, commerciality: 69.87050767033361, memeValue: 37.76918269600719, readerRetention: 0.13973215490113944, status: 'ACTIVE', consecutiveDailyUpdates: 0, bookAgeDays: 44, relationship: 0, hasMetPlayer: false },
     { id: 'npc_22', name: '咸鱼写手', style: 'TURTLE', currentBookTitle: '开局惊艳然后消失', platformId: 'ZHONGDIAN', hype: 24.873040401758626, wordCount: 137832, quality: 63.08443914260715, commerciality: 59.33550233754795, memeValue: 63.80490038730204, readerRetention: 0.22246440608985724, status: 'ACTIVE', consecutiveDailyUpdates: 22, bookAgeDays: 52, relationship: 0, hasMetPlayer: false },
@@ -214,10 +207,10 @@ export const ALL_LEADERBOARD_TUPLES: Array<{
   { platformId: 'ZHONGDIAN', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [['player','project-baseline',1,98,'稳定玩家作品','你'],['npc','npc_1',2,58.31819370868615,'旧日支配者的退休生活','一夜封神'],['npc','npc_2',3,53.66998367165215,'开局惊艳然后消失','南窗鸽子'],['npc','npc_4',4,53.15301563197281,'开局惊艳然后消失','龙空战神'],['npc','npc_3',5,49.32752521699294,'开局签到十万个金手指','反套路先锋']] },
   { platformId: 'ZHONGDIAN', boardType: 'RECOMMEND', updatedDay: 2, entries: [['player','project-baseline',1,102,'稳定玩家作品','你'],['npc','npc_2',2,63.34767198865301,'开局惊艳然后消失','南窗鸽子'],['npc','npc_1',3,62.15189025807194,'旧日支配者的退休生活','一夜封神'],['npc','npc_4',4,62.14035650237929,'开局惊艳然后消失','龙空战神'],['npc','npc_3',5,60.10740679362788,'开局签到十万个金手指','反套路先锋']] },
   { platformId: 'ZHONGDIAN', boardType: 'READING', updatedDay: 2, entries: [['player','project-baseline',1,76.4,'稳定玩家作品','你'],['npc','npc_1',2,50.762877867526335,'旧日支配者的退休生活','一夜封神'],['npc','npc_2',3,49.35811940615869,'开局惊艳然后消失','南窗鸽子'],['npc','npc_4',4,45.84171318685945,'开局惊艳然后消失','龙空战神'],['npc','npc_3',5,45.691918859320126,'开局签到十万个金手指','反套路先锋']] },
-  { platformId: 'KUAIYUE', boardType: 'NEW_BOOK', updatedDay: 2, entries: [['npc','npc_6',1,53.767373447953716,'新书：这次绝对不鸽','咸鱼写手'],['npc','npc_8',2,49.7935969770463,'赛博朋克育儿经','咸鱼写手'],['npc','npc_7',3,22.02770549445723,'三天打鱼两天晒网','番茄刀客'],['npc','npc_5',4,21.542836623459586,'全民转职：我召唤师无敌','刀尖舔糖']] },
-  { platformId: 'KUAIYUE', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [['npc','npc_5',1,68.48403682375792,'全民转职：我召唤师无敌','刀尖舔糖'],['npc','npc_8',2,64.73587053387891,'赛博朋克育儿经','咸鱼写手'],['npc','npc_6',3,62.50404770942404,'新书：这次绝对不鸽','咸鱼写手'],['npc','npc_7',4,58.40224529933184,'三天打鱼两天晒网','番茄刀客']] },
-  { platformId: 'KUAIYUE', boardType: 'RECOMMEND', updatedDay: 2, entries: [['npc','npc_8',1,87.64223616772796,'赛博朋克育儿经','咸鱼写手'],['npc','npc_5',2,87.38441328790503,'全民转职：我召唤师无敌','刀尖舔糖'],['npc','npc_6',3,67.70239971140398,'新书：这次绝对不鸽','咸鱼写手'],['npc','npc_7',4,66.5512911852449,'三天打鱼两天晒网','番茄刀客']] },
-  { platformId: 'KUAIYUE', boardType: 'READING', updatedDay: 2, entries: [['npc','npc_5',1,64.44691541153196,'全民转职：我召唤师无敌','刀尖舔糖'],['npc','npc_8',2,63.61137850299458,'赛博朋克育儿经','咸鱼写手'],['npc','npc_6',3,52.597484658060814,'新书：这次绝对不鸽','咸鱼写手'],['npc','npc_7',4,49.398699550757996,'三天打鱼两天晒网','番茄刀客']] },
+  { platformId: 'KUAIYUE', boardType: 'NEW_BOOK', updatedDay: 2, entries: [['npc','npc_6',1,53.767373447953716,'重生后我把房贷还清了','江晚灯'],['npc','npc_8',2,49.7935969770463,'我在城中村开便利店','江晚灯'],['npc','npc_7',3,22.02770549445723,'长安十二时','沈砚青'],['npc','npc_5',4,21.542836623459586,'我的邻居是只猫','何遇']] },
+  { platformId: 'KUAIYUE', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [['npc','npc_5',1,68.48403682375792,'我的邻居是只猫','何遇'],['npc','npc_8',2,64.73587053387891,'我在城中村开便利店','江晚灯'],['npc','npc_6',3,62.50404770942404,'重生后我把房贷还清了','江晚灯'],['npc','npc_7',4,58.40224529933184,'长安十二时','沈砚青']] },
+  { platformId: 'KUAIYUE', boardType: 'RECOMMEND', updatedDay: 2, entries: [['npc','npc_8',1,87.64223616772796,'我在城中村开便利店','江晚灯'],['npc','npc_5',2,87.38441328790503,'我的邻居是只猫','何遇'],['npc','npc_6',3,67.70239971140398,'重生后我把房贷还清了','江晚灯'],['npc','npc_7',4,66.5512911852449,'长安十二时','沈砚青']] },
+  { platformId: 'KUAIYUE', boardType: 'READING', updatedDay: 2, entries: [['npc','npc_5',1,64.44691541153196,'我的邻居是只猫','何遇'],['npc','npc_8',2,63.61137850299458,'我在城中村开便利店','江晚灯'],['npc','npc_6',3,52.597484658060814,'重生后我把房贷还清了','江晚灯'],['npc','npc_7',4,49.398699550757996,'长安十二时','沈砚青']] },
   { platformId: 'SUCHUAN', boardType: 'NEW_BOOK', updatedDay: 2, entries: [['npc','npc_12',1,41.78593424299267,'重生之我在末日囤物资','伏笔之神'],['npc','npc_11',2,34.58202857319653,'对线三界：作者不服来战','水文宗师'],['npc','npc_10',3,33.29493669468909,'全民转职：我召唤师无敌','一夜封神'],['npc','npc_9',4,20.656780243045652,'赛博朋克育儿经','一夜封神']] },
   { platformId: 'SUCHUAN', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [['npc','npc_9',1,69.7445091469679,'赛博朋克育儿经','一夜封神'],['npc','npc_12',2,59.566705880174425,'重生之我在末日囤物资','伏笔之神'],['npc','npc_11',3,54.13350767451338,'对线三界：作者不服来战','水文宗师'],['npc','npc_10',4,52.70445802733302,'全民转职：我召唤师无敌','一夜封神']] },
   { platformId: 'SUCHUAN', boardType: 'RECOMMEND', updatedDay: 2, entries: [['npc','npc_9',1,88.77959871967323,'赛博朋克育儿经','一夜封神'],['npc','npc_11',2,75.14353774231859,'对线三界：作者不服来战','水文宗师'],['npc','npc_12',3,73.39996496890673,'重生之我在末日囤物资','伏笔之神'],['npc','npc_10',4,65.85035628359765,'全民转职：我召唤师无敌','一夜封神']] },

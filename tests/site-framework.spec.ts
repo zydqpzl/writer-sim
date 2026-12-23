@@ -29,6 +29,8 @@ interface FrameworkSave {
         platformId: string
         currentBookTitle: string
         status: string
+        // S3-B1：作品级可选公开元数据（旧档可能没有）
+        siteMeta?: { categoryId: string; synopsis: string }
       }>
     }
   }
@@ -211,8 +213,13 @@ test('S2-B：松果站支持按书名与作者搜索，并展示可信详情字�
   await expect(detail.getByText(`${book.name} 著`)).toBeVisible()
   await expect(detail.getByText(/连载中|已停更|已完结/)).toBeVisible()
   await expect(detail.getByText(/字/)).toBeVisible()
-  // NPC 作品没有简介字段，详情给出明确占位而不是伪造内容
-  await expect(detail.getByText('作者暂未填写简介。')).toBeVisible()
+  // S3-B1：松果 NPC 作品带保存的简介；没有可靠简介的旧作品仍给占位，不伪造内容
+  const synopsis = book.siteMeta?.synopsis
+  if (synopsis) {
+    await expect(detail.getByText(synopsis, { exact: true })).toBeVisible()
+  } else {
+    await expect(detail.getByText('作者暂未填写简介。')).toBeVisible()
+  }
   await detail.getByRole('button', { name: '返回搜索结果' }).click()
 
   // 按作者署名搜索

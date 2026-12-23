@@ -99,6 +99,20 @@ export type NPCCreatorStyle =
 /** NPC 创作状态 */
 export type NPCCreatorStatus = 'ACTIVE' | 'HIATUS' | 'COMPLETED' | 'ABANDONED'
 
+/**
+ * NPC 作品的可选公开元数据（S3-B1）。
+ *
+ * 属于「作品」而不是作者：分类与简介跟随作品，笔名与风格仍属于作者。
+ * 它只补充站点展示所需的信息，不替代全局主题材体系；
+ * 旧作品没有该字段时按未分类处理，不做任何猜测补写。
+ */
+export interface NpcBookSiteMeta {
+  /** 站点分类 ID（当前由松果十类分类提供） */
+  categoryId: string
+  /** 公开作品简介 */
+  synopsis: string
+}
+
 /** NPC 同行创作者 */
 export interface NPCCreator {
   id: string
@@ -132,6 +146,8 @@ export interface NPCCreator {
   relationship: number
   /** NPC 是否曾和玩家互动过 */
   hasMetPlayer: boolean
+  /** 可选的公开作品元数据（站点分类 + 简介）；旧记录没有该字段 */
+  siteMeta?: NpcBookSiteMeta
 }
 
 /** 榜单类型 */

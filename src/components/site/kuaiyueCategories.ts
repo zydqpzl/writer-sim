@@ -1,43 +1,32 @@
 // S3-A：松果小说站点分类（十类商业分类）
+// S3-B1：分类定义下沉到数据层（src/data/siteCategories.ts），
+// 生成、校验、展示共同引用同一份定义，站点不再自带一份分类表。
 //
-// 依据《网络文学行业设定与分类》v1.0 建立站点展示分类，但不改引擎题材枚举：
-// 引擎当前只有六个主题材，这里做最小展示映射；未覆盖的分类保留入口，
-// 没有对应作品时如实展示空结果。
-//
-// NPC 作品没有可靠的题材字段，不得根据书名猜测分类：
-// 它们只出现在「全部公开作品」与真实榜单/推荐里，不进入任何分类。
+// 归类口径：
+// - 优先使用作品自身保存的分类 ID（NPC 作品由生成引擎写入）；
+// - 玩家作品当前只有六个引擎主题材，按最小映射归入有对应题材的分类；
+// - 其余（无分类字段的旧作品、题材没有对应分类、编号歧义）一律视为未分类，
+//   只出现在「全部公开作品」与真实榜单里，不按书名猜测。
 
 import type { CareerProject, MainGenre, WriterProject } from '../../types/career'
 import { isWriterProject } from '../../types/career'
 import type { NovelPlatformId } from '../../types/platform'
+import {
+  KUAIYUE_SITE_CATEGORIES,
+  isKuaiyueSiteCategoryId,
+} from '../../data/siteCategories'
+import type { SiteCategoryDef } from '../../data/siteCategories'
 import type { SiteBook } from './siteData'
 
-export interface KuaiyueCategory {
-  id: string
-  name: string
-  /** 映射到该分类的引擎主题材；空数组表示当前引擎尚无对应题材 */
-  genres: readonly MainGenre[]
-}
+export type KuaiyueCategory = SiteCategoryDef
 
-/** 站点分类顺序即首页分类入口顺序 */
-export const KUAIYUE_CATEGORIES: readonly KuaiyueCategory[] = [
-  { id: 'urban-life', name: '都市人生', genres: ['URBAN'] },
-  { id: 'modern-emotion', name: '现代情感', genres: [] },
-  { id: 'period-realism', name: '年代现实', genres: [] },
-  { id: 'history-classical', name: '历史古风', genres: ['HISTORY'] },
-  { id: 'xuanhuan-xianxia', name: '玄幻仙侠', genres: ['XUANHUAN'] },
-  { id: 'fantasy-adventure', name: '奇幻冒险', genres: [] },
-  { id: 'suspense-thriller', name: '悬疑惊悚', genres: ['SUSPENSE'] },
-  { id: 'sci-fi-apocalypse', name: '科幻末世', genres: ['SCI_FI'] },
-  { id: 'gaming-esports', name: '游戏竞技', genres: ['GAME'] },
-  { id: 'light-novel-derivative', name: '轻小说与衍生', genres: [] },
-]
+/** 站点分类顺序即首页分类入口顺序（与数据层定义完全一致） */
+export const KUAIYUE_CATEGORIES: readonly KuaiyueCategory[] = KUAIYUE_SITE_CATEGORIES
 
 /**
- * 公开作品对应玩家作品的题材。
+ * 玩家作品的题材。
  *
- * 只按真实作品编号与平台匹配；编号歧义或非玩家作品（NPC 作品没有题材字段）
- * 一律返回 null，不做书名猜测。
+ * 只按真实作品编号与平台匹配；编号歧义或非玩家作品一律返回 null，不做书名猜测。
  */
 function genreOfPlayerBook(
   book: SiteBook,
@@ -54,6 +43,24 @@ function genreOfPlayerBook(
   return matches.length === 1 ? matches[0].genre : null
 }
 
+/** 单本公开作品的站点分类 ID；无法确定时返回 null（未分类） */
+function categoryIdOfBook(
+  book: SiteBook,
+  projects: readonly CareerProject[],
+  platformId: NovelPlatformId,
+): string | null {
+  if (book.categoryId !== undefined && isKuaiyueSiteCategoryId(book.categoryId)) {
+    return book.categoryId
+  }
+  const genre = genreOfPlayerBook(book, projects, platformId)
+  if (genre === null) return null
+  const matched = KUAIYUE_CATEGORIES.filter((category) =>
+    category.genres.includes(genre),
+  )
+  // 同一题材对应多个分类时视为歧义，不强塞进任意一个
+  return matched.length === 1 ? matched[0].id : null
+}
+
 export interface KuaiyueCategoryShelf {
   id: string
   name: string
@@ -66,16 +73,13 @@ export function groupKuaiyueCategories(
   projects: readonly CareerProject[],
   platformId: NovelPlatformId,
 ): KuaiyueCategoryShelf[] {
-  const genres = new Map<string, MainGenre | null>()
+  const assigned = new Map<string, string | null>()
   for (const book of books) {
-    genres.set(book.key, genreOfPlayerBook(book, projects, platformId))
+    assigned.set(book.key, categoryIdOfBook(book, projects, platformId))
   }
   return KUAIYUE_CATEGORIES.map((category) => ({
     id: category.id,
     name: category.name,
-    books: books.filter((book) => {
-      const genre = genres.get(book.key) ?? null
-      return genre !== null && category.genres.includes(genre)
-    }),
+    books: books.filter((book) => assigned.get(book.key) === category.id),
   }))
 }

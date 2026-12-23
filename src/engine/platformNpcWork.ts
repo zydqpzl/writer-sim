@@ -14,9 +14,15 @@
  */
 
 import { PLATFORMS } from '../data/platforms'
+import {
+  KUAIYUE_BOOK_TEMPLATES,
+  KUAIYUE_PEN_NAMES,
+  selectKuaiyueBookTemplate,
+} from '../data/kuaiyueContent'
 import type {
   BoardType,
   NPCCreatorStyle,
+  NpcBookSiteMeta,
   NovelPlatform,
   NovelPlatformId,
 } from '../types/platform'
@@ -127,6 +133,8 @@ export interface NpcProfileRoll {
   readerRetention: number
   consecutiveDailyUpdates: number
   bookAgeDays: number
+  /** 可选公开作品元数据；只有配置了内容池的平台（当前为松果）才会产出 */
+  siteMeta?: NpcBookSiteMeta
 }
 
 /**
@@ -134,10 +142,15 @@ export interface NpcProfileRoll {
  *
  * 随机调用顺序与 v2 generateNPC 完全一致：
  * 风格 → 三维基础值 → 笔名 → 书名 → 热度 → 字数 → 追读率 → 连续更新 → 书龄。
+ *
+ * S3-B1：松果改用专属笔名池与作品模板池。笔名与书名各自仍然只消耗
+ * 一次随机数，排重由 selectKuaiyueBookTemplate 在一次取值内确定性顺延完成，
+ * 因此随机数调用次数与顺序不变，其余平台内容池保持原样。
  */
 export function rollNpcProfile(
   platformId: NovelPlatformId,
   rng: () => number = Math.random,
+  activeTitles: readonly string[] = [],
 ): NpcProfileRoll {
   const style = randomPick(NPC_STYLES, rng)
   const platform = PLATFORMS[platformId]
@@ -156,10 +169,23 @@ export function rollNpcProfile(
   )
   const memeValue = clamp(baseMemeValue + platform.algorithmFocus.memeValue * 30, 5, 90)
 
+  const useKuaiyuePool = platformId === 'KUAIYUE'
+  const name = useKuaiyuePool
+    ? randomPick(KUAIYUE_PEN_NAMES, rng)
+    : randomPick(NPC_NAME_POOL, rng)
+  // 一次随机取值：松果按模板池下标抽取，其余平台沿用按风格划分的书名池
+  const template = useKuaiyuePool
+    ? selectKuaiyueBookTemplate(
+        Math.floor(rng() * KUAIYUE_BOOK_TEMPLATES.length),
+        activeTitles,
+      )
+    : null
+  const title = template ? template.title : randomPick(NPC_BOOK_TITLES[style], rng)
+
   return {
     style,
-    name: randomPick(NPC_NAME_POOL, rng),
-    title: randomPick(NPC_BOOK_TITLES[style], rng),
+    name,
+    title,
     hype: clamp(randomRange(10, 50, rng) + platform.newBookBoost * 30, 5, 80),
     wordCount: Math.floor(randomRange(10_000, 200_000, rng)),
     quality,
@@ -168,6 +194,9 @@ export function rollNpcProfile(
     readerRetention: randomRange(0.05, 0.35, rng),
     consecutiveDailyUpdates: Math.floor(randomRange(0, 30, rng)),
     bookAgeDays: Math.floor(randomRange(1, 60, rng)),
+    ...(template
+      ? { siteMeta: { categoryId: template.categoryId, synopsis: template.synopsis } }
+      : {}),
   }
 }
 

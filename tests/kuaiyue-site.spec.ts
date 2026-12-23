@@ -13,6 +13,20 @@ const REGISTRY_KEY = 'freelancer-survival-worlds-v1'
 const LEGACY_KEY = `freelancer-survival-world-${WORLD_ID}-legacy-v1`
 const SAVE_KEY = `freelancer-survival-world-${WORLD_ID}-save-v1`
 
+/** S3-B1：站点分类 ID 与展示名的对应（仅测试断言用） */
+const KUAIYUE_CATEGORY_NAMES: Record<string, string> = {
+  'urban-life': '都市人生',
+  'modern-emotion': '现代情感',
+  'period-realism': '年代现实',
+  'history-classical': '历史古风',
+  'xuanhuan-xianxia': '玄幻仙侠',
+  'fantasy-adventure': '奇幻冒险',
+  'suspense-thriller': '悬疑惊悚',
+  'sci-fi-apocalypse': '科幻末世',
+  'gaming-esports': '游戏竞技',
+  'light-novel-derivative': '轻小说与衍生',
+}
+
 interface KuaiyueProject {
   id: string
   title: string
@@ -47,6 +61,8 @@ interface KuaiyueSave {
         platformId: string
         currentBookTitle: string
         status: string
+        // S3-B1：作品级可选公开元数据（旧档可能没有）
+        siteMeta?: { categoryId: string; synopsis: string }
       }>
       leaderboards: Array<{
         platformId: string
@@ -145,6 +161,16 @@ function expectedPublicBooks(save: KuaiyueSave): number {
     return launched || freeSerial
   }).length
   return npcCount + mineCount
+}
+
+/** S3-B1：本站仍公开的 NPC 作品按保存分类统计（旧作品没有分类，不计入） */
+function expectedNpcCategoryCount(save: KuaiyueSave, categoryId: string): number {
+  return save.state.platformEcosystem.npcs.filter(
+    (npc) =>
+      npc.platformId === 'KUAIYUE' &&
+      (npc.status === 'ACTIVE' || npc.status === 'HIATUS') &&
+      npc.siteMeta?.categoryId === categoryId,
+  ).length
 }
 
 async function openKuaiyueSite(page: Page) {
@@ -289,18 +315,67 @@ test('S3-A：公开书库包含已公开但未签约的连载，且该连载不�
   await expect(site.getByTestId('kuaiyue-new-books').getByText(title)).toHaveCount(0)
   await expect(site.getByTestId('kuaiyue-reading').getByText(title)).toHaveCount(0)
 
-  // 分类筛选：默认玄幻题材 → 玄幻仙侠有 1 本，其他分类如实为空
+  // 分类筛选：玄幻仙侠 = 玩家玄幻作品 + 本站保存为玄幻仙侠的 NPC 作品
+  const xuanhuanNpcCount = expectedNpcCategoryCount(save, 'xuanhuan-xianxia')
   await site.getByTestId('kuaiyue-category').filter({ hasText: '玄幻仙侠' }).click()
-  await expect(catalog.getByTestId('site-book-card')).toHaveCount(1)
+  await expect(catalog.getByTestId('site-book-card')).toHaveCount(1 + xuanhuanNpcCount)
   await expect(catalog.getByTestId('site-book-card').getByText(title)).toBeVisible()
   await page.screenshot({ path: 's3-screenshots/kuaiyue-category-desktop-1280x720.png' })
 
+  const urbanNpcCount = expectedNpcCategoryCount(save, 'urban-life')
   await site.getByTestId('kuaiyue-category').filter({ hasText: '都市人生' }).click()
-  await expect(catalog.getByText('该分类暂无公开作品。')).toBeVisible()
-  await expect(catalog.getByTestId('site-book-card')).toHaveCount(0)
+  if (urbanNpcCount === 0) {
+    await expect(catalog.getByText('该分类暂无公开作品。')).toBeVisible()
+    await expect(catalog.getByTestId('site-book-card')).toHaveCount(0)
+  } else {
+    await expect(catalog.getByTestId('site-book-card')).toHaveCount(urbanNpcCount)
+  }
 
   await site.getByTestId('kuaiyue-category').filter({ hasText: '全部' }).click()
   await expect(catalog.getByTestId('site-book-card')).toHaveCount(expectedPublicBooks(save))
+})
+
+test('S3-B1：NPC 作品按保存的分类进入书库，详情展示保存的简介', async ({ page }) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  const save = await waitForSave(page, (state) => state.state.day === 1)
+
+  const npcBooks = save.state.platformEcosystem.npcs.filter(
+    (npc) =>
+      npc.platformId === 'KUAIYUE' &&
+      ['ACTIVE', 'HIATUS'].includes(npc.status) &&
+      npc.siteMeta !== undefined,
+  )
+  expect(npcBooks.length).toBeGreaterThan(0)
+  const target = npcBooks[0]
+  const categoryName = KUAIYUE_CATEGORY_NAMES[target.siteMeta!.categoryId]
+  expect(categoryName).toBeTruthy()
+
+  const site = await openKuaiyueSite(page)
+  // 首页不再出现开发阶段说明
+  await expect(site.getByText(/榜单与推荐均按站内真实数据展示/)).toHaveCount(0)
+
+  const catalog = site.getByTestId('kuaiyue-catalog')
+  await expect(catalog.getByTestId('site-book-card')).toHaveCount(expectedPublicBooks(save))
+  await expect(catalog.getByText('作者暂未填写简介。')).toHaveCount(0)
+
+  // 分类：按作品实际保存的分类 ID 过滤
+  await site.getByTestId('kuaiyue-category').filter({ hasText: categoryName }).click()
+  await expect(catalog.getByTestId('site-book-card')).toHaveCount(
+    expectedNpcCategoryCount(save, target.siteMeta!.categoryId),
+  )
+  const card = catalog.getByTestId('site-book-card').filter({ hasText: target.currentBookTitle })
+  await expect(card).toBeVisible()
+  await page.screenshot({ path: 's3-screenshots/kuaiyue-npc-category-desktop-1280x720.png' })
+
+  // 详情：署名与简介来自同一本已保存的作品
+  await card.getByRole('button', { name: target.currentBookTitle, exact: true }).click()
+  const detail = site.getByTestId('site-work-detail')
+  await expect(detail.getByRole('heading', { name: target.currentBookTitle })).toBeVisible()
+  await expect(detail.getByText(`${target.name} 著`)).toBeVisible()
+  await expect(detail.getByText(target.siteMeta!.synopsis, { exact: true })).toBeVisible()
+  await expect(detail.getByText('作者暂未填写简介。')).toHaveCount(0)
+  await page.screenshot({ path: 's3-screenshots/kuaiyue-npc-detail-desktop-1280x720.png' })
 })
 
 test('S3-A：榜单与详情关联正确，跨站搜索与分类都不串数据', async ({ page }) => {

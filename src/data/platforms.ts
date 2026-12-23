@@ -112,9 +112,9 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   KUAIYUE: {
     id: 'KUAIYUE',
     name: '松果小说',
-    tagline: '算法驱动型免费流量大厂',
+    tagline: '泛资讯基因的免费阅读平台',
     description:
-      '免费广告分成模式，流量大但算法极其冷酷。书好不一定有人看，追读、完读率决定生死。适合快速起量、赚快钱，但缺乏长期 IP 价值。',
+      '免费阅读加广告分成：读者由资讯与搜索入口转化而来，站内原创签约与渠道授权内容并存。低门槛、强情绪的商业小说是基本盘，现实热点、年代故事与品质类型文学同属生态的一部分。',
     businessModel: 'FREE_AD',
     algorithmFocus: {
       quality: 0.15,

@@ -22,6 +22,7 @@ import type {
   NPCCreator,
   NPCCreatorStatus,
   NPCCreatorStyle,
+  NpcBookSiteMeta,
   NPCInteraction,
   NovelPlatformId,
   PlatformMemeTrend,
@@ -97,7 +98,10 @@ export interface ShowcaseShelfBook {
   author: string
   wordCount: number
   statusLabel: string
+  /** 作品简介：玩家作品取 publication.synopsis，NPC 作品取保存的 siteMeta.synopsis */
   synopsis?: string
+  /** 站点分类 ID：只来自作品自身保存的分类，不按书名或题材猜测 */
+  categoryId?: string
   chapterCount?: number
   lastUpdatedDay?: number
   isMine: boolean
@@ -346,6 +350,8 @@ interface NpcWorkView {
   status: NPCCreatorStatus
   hype: number
   wordCount: number
+  /** 作品级可选公开元数据（S3-B1）；旧作品没有该字段时为 undefined */
+  siteMeta?: NpcBookSiteMeta
 }
 
 /**
@@ -387,6 +393,7 @@ function collectNpcWorks(source: PlatformShowcaseSource): NpcWorkView[] {
       status: npc.status,
       hype: npc.hype,
       wordCount: npc.wordCount,
+      ...(npc.siteMeta ? { siteMeta: npc.siteMeta } : {}),
     }))
   }
 
@@ -404,6 +411,7 @@ function collectNpcWorks(source: PlatformShowcaseSource): NpcWorkView[] {
       status: book.status,
       hype: book.hype,
       wordCount: book.wordCount,
+      ...(book.siteMeta ? { siteMeta: book.siteMeta } : {}),
     }
   })
 }
@@ -533,6 +541,13 @@ export function getShowcaseShelfBooks(
         author: work.publishedPenName,
         wordCount: work.wordCount,
         statusLabel: NPC_STATUS_LABEL[work.status],
+        // 旧作品没有 siteMeta 时不补造题材与简介，保持未分类
+        ...(work.siteMeta
+          ? {
+              categoryId: work.siteMeta.categoryId,
+              synopsis: work.siteMeta.synopsis,
+            }
+          : {}),
         isMine: false,
       }
     })

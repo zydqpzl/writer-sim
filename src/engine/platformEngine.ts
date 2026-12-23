@@ -60,8 +60,10 @@ export function generateNPC(
   platformId: NovelPlatformId,
   allocateId: () => string,
   rng: () => number = Math.random,
+  /** 本站当前活跃作品标题，用于松果模板池的一次性排重（不额外消耗随机数） */
+  activeTitles: readonly string[] = [],
 ): NPCCreator {
-  const roll = rollNpcProfile(platformId, rng)
+  const roll = rollNpcProfile(platformId, rng, activeTitles)
   return {
     id: allocateId(),
     name: roll.name,
@@ -79,6 +81,7 @@ export function generateNPC(
     bookAgeDays: roll.bookAgeDays,
     relationship: 0,
     hasMetPlayer: false,
+    ...(roll.siteMeta ? { siteMeta: roll.siteMeta } : {}),
   }
 }
 
@@ -91,7 +94,10 @@ export function generateInitialNpcs(
   const allocateNpcId = createPlatformEntityIdAllocator('npc', [])
   for (const platformId of Object.keys(PLATFORMS) as NovelPlatformId[]) {
     for (let i = 0; i < countPerPlatform; i++) {
-      npcs.push(generateNPC(platformId, allocateNpcId, rng))
+      const activeTitles = npcs
+        .filter((npc) => npc.platformId === platformId && npc.status === 'ACTIVE')
+        .map((npc) => npc.currentBookTitle)
+      npcs.push(generateNPC(platformId, allocateNpcId, rng, activeTitles))
     }
   }
   return npcs
@@ -248,9 +254,14 @@ function respawnNPCs(
   const activeCount = npcs.filter(
     (n) => n.platformId === platformId && n.status === 'ACTIVE',
   ).length
+  const activeTitles = npcs
+    .filter((n) => n.platformId === platformId && n.status === 'ACTIVE')
+    .map((n) => n.currentBookTitle)
   const newNpcs: NPCCreator[] = []
   for (let i = activeCount; i < targetCount; i++) {
-    newNpcs.push(generateNPC(platformId, allocateNpcId, rng))
+    const npc = generateNPC(platformId, allocateNpcId, rng, activeTitles)
+    activeTitles.push(npc.currentBookTitle)
+    newNpcs.push(npc)
   }
   return [...npcs, ...newNpcs]
 }

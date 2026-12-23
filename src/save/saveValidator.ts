@@ -15,6 +15,8 @@
 
 import { LEGACY_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION } from './saveTypes'
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
+// S3-B1：作品级可选公开元数据的分类白名单（数据层，不依赖 UI）
+import { isKuaiyueSiteCategoryId } from '../data/siteCategories'
 import type { ActionType, LifePath } from '../types/game'
 import type {
   AuthorEvolutionStage,
@@ -700,6 +702,22 @@ function validatePlatformNpcs(value: unknown, errors: ValidationError[], basePat
       if (!isValidNumber(npc[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
     }
     if (typeof npc.hasMetPlayer !== 'boolean') errors.push({ path: `${path}.hasMetPlayer`, message: '必须是布尔值' })
+    // S3-B1：可选公开作品元数据；存在时才校验，旧记录缺失即保持未分类
+    if (npc.siteMeta !== undefined) {
+      if (!isPlainObject(npc.siteMeta)) {
+        errors.push({ path: `${path}.siteMeta`, message: '必须是对象' })
+      } else {
+        if (!isKuaiyueSiteCategoryId(npc.siteMeta.categoryId)) {
+          errors.push({ path: `${path}.siteMeta.categoryId`, message: '站点分类 ID 无效' })
+        }
+        if (
+          typeof npc.siteMeta.synopsis !== 'string' ||
+          npc.siteMeta.synopsis.trim().length === 0
+        ) {
+          errors.push({ path: `${path}.siteMeta.synopsis`, message: '简介必须是非空字符串' })
+        }
+      }
+    }
   }
 }
 
