@@ -16,11 +16,13 @@ import type { PlatformShowcaseSource } from '../showcase/platformShowcase'
 import SiteHeader from './SiteHeader'
 import ZhongdianHomePage from './ZhongdianHomePage'
 import KuaiyueHomePage from './KuaiyueHomePage'
+import LvjiangHomePage from './LvjiangHomePage'
 import SiteWorkDetail from './SiteWorkDetail'
 import SiteAuthorCenter from './SiteAuthorCenter'
 import BookCard from './BookCard'
 import { getSiteConfig } from './siteRegistry'
 import { groupKuaiyueCategories } from './kuaiyueCategories'
+import { groupSiteCategories } from './siteCategoryView'
 import {
   getSiteRankItems,
   normalizeSiteText,
@@ -156,11 +158,22 @@ export default function NovelSiteOverlay({
             </section>
           ) : config.home === 'editorial' ? (
             <ZhongdianHomePage books={books} leaderboards={siteBoards} onOpenBook={setSelectedKey} />
-          ) : (
+          ) : config.home === 'recommend' ? (
             <KuaiyueHomePage
               books={searchable}
               categories={groupKuaiyueCategories(searchable, projects, platformId)}
               recommend={getSiteRankItems(boardOf('RECOMMEND'), searchable)}
+              newBooks={getSiteRankItems(boardOf('NEW_BOOK'), searchable)}
+              reading={getSiteRankItems(boardOf('READING'), searchable)}
+              coverTones={config.coverTones}
+              onOpenBook={setSelectedKey}
+            />
+          ) : (
+            <LvjiangHomePage
+              platformId={platformId}
+              books={searchable}
+              categories={groupSiteCategories(searchable, projects, platformId)}
+              featured={getSiteRankItems(boardOf('RECOMMEND'), searchable)}
               newBooks={getSiteRankItems(boardOf('NEW_BOOK'), searchable)}
               reading={getSiteRankItems(boardOf('READING'), searchable)}
               coverTones={config.coverTones}

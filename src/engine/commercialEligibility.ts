@@ -13,6 +13,7 @@
 // 本模块是纯判定：不读写存档、不结算收益、不消耗随机数。
 
 import { supportsFreeAdDistribution } from '../data/commercialRules'
+import type { NovelPlatformId } from '../types/platform'
 import type { WriterProject } from '../types/career'
 
 /** 商业分发资格的具体原因，用于作者中心与写作工坊给出准确文案 */
@@ -45,6 +46,16 @@ export function usesFreeAdDistribution(project: WriterProject): boolean {
 }
 
 /**
+ * 作者中心与写作工坊的展示用词。
+ *
+ * 只有采用免费广告分发的平台才说「广告分发」；
+ * 订阅分成、IP 向等平台统一说「商业分发」，避免把广告模式套到其他平台头上。
+ */
+export function commercialDistributionTerm(platformId: NovelPlatformId): string {
+  return supportsFreeAdDistribution(platformId) ? '广告分发' : '商业分发'
+}
+
+/**
  * 免费广告作品的核心资格：首章公开 + 已签约 + 有已公开章节 + 未停更。
  *
  * 只回答「有没有资格」，不涉及真实曝光、榜单排名或收益保证。
@@ -66,8 +77,8 @@ export function evaluateCommercialDistribution(
     return {
       code: 'LEGACY_MECHANISM',
       eligible: hasLegacyCommercialDistribution(project),
-      label: '按原机制',
-      detail: '未启用免费广告发表流程，商业规则与以前一致。',
+      label: '按签约与上架',
+      detail: '本站按签约与上架状态参与站内推荐与收益结算，不涉及广告分成。',
     }
   }
   const publication = project.publication

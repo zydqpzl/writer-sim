@@ -1237,10 +1237,14 @@ function tryLaunch(p: WriterProject, day: number): { project: WriterProject; log
       readerRetention: clamp(p.readerRetention + 0.1, 0, 1),
     }
     // S3-B2：满二十万字仍是既有经营成长里程碑，但不再等同于「开始广告收益」
+    // S4-A：南窗为 IP 向平台，不套用订阅站的「首订」说法，也不虚构版权成交。
+    const launchModel = PLATFORMS[p.platformId].businessModel
     const launchLog =
-      PLATFORMS[p.platformId].businessModel === 'FREE_AD'
+      launchModel === 'FREE_AD'
         ? `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，进入平台重点运营阶段，站内分发继续加大。`
-        : `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架！首订大战开始。`
+        : launchModel === 'IP_DRIVEN'
+          ? `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架，进入站内推荐与长线运营。`
+          : `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架！首订大战开始。`
     return {
       project: recalcWriterProgress(next),
       log: launchLog,
@@ -1817,7 +1821,9 @@ export function dailyTickWriter(
     logs.push(
       platform.businessModel === 'FREE_AD'
         ? `《${next.title}》进入重点运营首日，平台加大站内分发。`
-        : `《${next.title}》上架首日首订结算！`,
+        : platform.businessModel === 'IP_DRIVEN'
+          ? `《${next.title}》上架首日，站内推荐位陆续放出。`
+          : `《${next.title}》上架首日首订结算！`,
     )
   }
 

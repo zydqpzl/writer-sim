@@ -700,8 +700,8 @@ async function testKuaiyueRender(): Promise<void> {
   assert(keyWarnings().length === 0, 'E14 作者中心渲染无 React 重复 key 警告')
   center.unmount()
 
-  // 未登记站点仍然不渲染
-  const unsupported = await render(
+  // S4-A：南窗已登记，改为真实渲染文学社区首页
+  const lvjiang = await render(
     React.createElement(NovelSiteOverlay, {
       platformId: 'LVJIANG',
       source,
@@ -710,9 +710,25 @@ async function testKuaiyueRender(): Promise<void> {
     }),
   )
   assertEqual(
+    lvjiang.container.querySelectorAll('[data-testid="lvjiang-masthead"]').length,
+    1,
+    'E15 已登记的南窗渲染独立文学社区首页',
+  )
+  lvjiang.unmount()
+
+  // 未登记站点仍然不渲染
+  const unsupported = await render(
+    React.createElement(NovelSiteOverlay, {
+      platformId: 'FENGXING',
+      source,
+      projects: [],
+      onClose: () => {},
+    }),
+  )
+  assertEqual(
     unsupported.container.querySelectorAll('[data-testid="novel-site"]').length,
     0,
-    'E15 未登记站点（南窗）不渲染空壳页面',
+    'E16 未登记站点（风行）不渲染空壳页面',
   )
   unsupported.unmount()
 }

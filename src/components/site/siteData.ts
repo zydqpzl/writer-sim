@@ -126,6 +126,15 @@ export const KUAIYUE_COVER_TONES: readonly CoverTone[] = [
   { base: '#a16207', accent: 'rgba(254, 240, 138, 0.26)' },
 ]
 
+/** 南窗文学城：灰蓝 / 雾紫 / 米灰基调，低饱和、无促销感 */
+export const LVJIANG_COVER_TONES: readonly CoverTone[] = [
+  { base: '#4b5a72', accent: 'rgba(232, 228, 220, 0.26)' },
+  { base: '#6b5f7d', accent: 'rgba(240, 236, 230, 0.24)' },
+  { base: '#4f5f68', accent: 'rgba(226, 232, 232, 0.24)' },
+  { base: '#7a6a72', accent: 'rgba(246, 240, 234, 0.26)' },
+  { base: '#565064', accent: 'rgba(228, 222, 232, 0.24)' },
+]
+
 export interface CoverStyle {
   backgroundColor: string
   backgroundImage: string

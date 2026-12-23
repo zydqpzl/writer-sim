@@ -1,5 +1,8 @@
 import { planWritingAction, usesWritingPractice } from '../engine/writingPractice'
-import { evaluateCommercialDistribution } from '../engine/commercialEligibility'
+import {
+  commercialDistributionTerm,
+  evaluateCommercialDistribution,
+} from '../engine/commercialEligibility'
 import { useEffect, useMemo, useState } from 'react'
 import { BOOK_TAGS, BOOK_TAG_BY_ID, isTagCompatibleWithGenre } from '../data/bookTags'
 import { GENRES, GENRE_BY_ID } from '../data/genres'
@@ -874,7 +877,7 @@ export default function WriterWorkModal({
                         activeCommercial.eligible ? 'text-emerald-700' : 'text-slate-500',
                       ].join(' ')}
                     >
-                      广告分发：{activeCommercial.label} · {activeCommercial.detail}
+                      {commercialDistributionTerm(activeProject.platformId)}：{activeCommercial.label} · {activeCommercial.detail}
                     </p>
                   )}
                   {activeProject.publication.review ? (

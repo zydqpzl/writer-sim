@@ -5,9 +5,12 @@
 //
 // 本轮只建立站点展示分类与引擎六题材的最小映射，
 // 不修改全局题材枚举，也不实现完整十五类迁移。
+//
+// S4-A：新增南窗文学城五类题材入口。每个平台的分类各自独立，
+// 分类 ID 不得跨平台混用。
 
 import type { MainGenre } from '../types/career'
-import type { NpcBookSiteMeta } from '../types/platform'
+import type { NpcBookSiteMeta, NovelPlatformId } from '../types/platform'
 
 export interface SiteCategoryDef {
   /** 站点分类 ID，写入作品元数据后长期稳定 */
@@ -32,20 +35,83 @@ export const KUAIYUE_SITE_CATEGORIES: readonly SiteCategoryDef[] = [
   { id: 'light-novel-derivative', name: '轻小说与衍生', genres: [] },
 ]
 
-const KUAIYUE_CATEGORY_BY_ID = new Map(
-  KUAIYUE_SITE_CATEGORIES.map((category) => [category.id, category] as const),
+/**
+ * 南窗文学城五类题材入口（S4-A）。
+ *
+ * 行业设定中的另外两个入口不在本轮范围：
+ * - 中短篇小说属于作品形式维度，不是题材，且不按当前字数推断篇幅；
+ * - 书评与专栏属于社区内容维度，不是小说分类。
+ * 两者都不建立无功能的交互入口。
+ *
+ * 题材映射口径：
+ * - 「都市现代」与「现实人生」都覆盖引擎的 URBAN，二者无法由现有字段区分，
+ *   因此玩家都市作品保持未分类（由分组逻辑的歧义判定自动落到「全部作品」），
+ *   不做主观猜测；
+ * - 悬疑 → 悬疑推理、历史 → 古代故事、玄幻与科幻 → 幻想世界；
+ * - 游戏竞技等南窗没有对应入口的题材同样保持未分类。
+ */
+export const LVJIANG_SITE_CATEGORIES: readonly SiteCategoryDef[] = [
+  { id: 'lv-urban', name: '都市现代', genres: ['URBAN'] },
+  { id: 'lv-realism', name: '现实人生', genres: ['URBAN'] },
+  { id: 'lv-mystery', name: '悬疑推理', genres: ['SUSPENSE'] },
+  { id: 'lv-ancient', name: '古代故事', genres: ['HISTORY'] },
+  { id: 'lv-fantasy', name: '幻想世界', genres: ['XUANHUAN', 'SCI_FI'] },
+]
+
+/** 已登记的站点分类表：按平台隔离，分类 ID 不跨平台共用 */
+export const SITE_CATEGORIES: Readonly<
+  Partial<Record<NovelPlatformId, readonly SiteCategoryDef[]>>
+> = {
+  KUAIYUE: KUAIYUE_SITE_CATEGORIES,
+  LVJIANG: LVJIANG_SITE_CATEGORIES,
+}
+
+const CATEGORY_INDEX = new Map<string, Map<string, SiteCategoryDef>>(
+  Object.entries(SITE_CATEGORIES).map(([platformId, categories]) => [
+    platformId,
+    new Map((categories ?? []).map((category) => [category.id, category] as const)),
+  ]),
 )
 
+/** 某站点的分类顺序；未登记分类的站点返回空数组 */
+export function getSiteCategories(platformId: NovelPlatformId): readonly SiteCategoryDef[] {
+  return SITE_CATEGORIES[platformId] ?? []
+}
+
+/** 某分类 ID 是否属于该平台（跨平台 ID 一律不合法） */
+export function isSiteCategoryIdForPlatform(
+  platformId: NovelPlatformId,
+  value: unknown,
+): value is string {
+  return typeof value === 'string' && (CATEGORY_INDEX.get(platformId)?.has(value) ?? false)
+}
+
+/** 取该平台某分类的定义；不属于该平台时返回 undefined */
+export function getSiteCategoryDef(
+  platformId: NovelPlatformId,
+  id: string,
+): SiteCategoryDef | undefined {
+  return CATEGORY_INDEX.get(platformId)?.get(id)
+}
+
+/** 取该平台某分类的展示名；不属于该平台时返回 undefined */
+export function getSiteCategoryName(
+  platformId: NovelPlatformId,
+  id: string,
+): string | undefined {
+  return getSiteCategoryDef(platformId, id)?.name
+}
+
 export function isKuaiyueSiteCategoryId(value: unknown): value is string {
-  return typeof value === 'string' && KUAIYUE_CATEGORY_BY_ID.has(value)
+  return isSiteCategoryIdForPlatform('KUAIYUE', value)
 }
 
 export function getKuaiyueSiteCategory(id: string): SiteCategoryDef | undefined {
-  return KUAIYUE_CATEGORY_BY_ID.get(id)
+  return getSiteCategoryDef('KUAIYUE', id)
 }
 
 export function getKuaiyueCategoryName(id: string): string | undefined {
-  return KUAIYUE_CATEGORY_BY_ID.get(id)?.name
+  return getSiteCategoryName('KUAIYUE', id)
 }
 
 /**

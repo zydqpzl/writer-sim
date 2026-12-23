@@ -14,13 +14,16 @@ export interface PublicationRule {
 /**
  * 第一批启用书盟与松果。
  * 松果沿用书盟的「次日审核通过」，仅为第一版开发与试玩配置，不代表最终行业设计。
- * 南窗、黑猫待各自网站建设时再接入；风行保持未开放。
+ * S4-A：南窗文学城接入同一套「草稿 → 首章审核 → 公开连载」流程，
+ * 首章审核同样暂定次日完成；这是 V1 试玩配置，不代表南窗的最终平台特色。
+ * 黑猫待其网站建设时再接入；风行保持未开放。
  */
 export const PUBLICATION_RULES: Readonly<
   Partial<Record<NovelPlatformId, PublicationRule>>
 > = {
   ZHONGDIAN: { draftFlow: true, reviewDays: 1 },
   KUAIYUE: { draftFlow: true, reviewDays: 1 },
+  LVJIANG: { draftFlow: true, reviewDays: 1 },
 }
 
 /** 取平台发表规则；未登记返回 null */

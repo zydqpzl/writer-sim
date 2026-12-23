@@ -2,7 +2,12 @@
 // 只登记「已开放独立网站」的平台；未登记即不提供入口，也不渲染空壳站点。
 // 品牌色、导航与首页形态集中在此，避免站点组件里出现平台字面量。
 
-import { SITE_BOARD_ORDER, KUAIYUE_COVER_TONES, ZHONGDIAN_COVER_TONES } from './siteData'
+import {
+  SITE_BOARD_ORDER,
+  KUAIYUE_COVER_TONES,
+  LVJIANG_COVER_TONES,
+  ZHONGDIAN_COVER_TONES,
+} from './siteData'
 import type { CoverTone } from './siteData'
 import type { BoardType, NovelPlatformId } from '../../types/platform'
 
@@ -31,8 +36,8 @@ export interface SiteNavItem {
   label: string
 }
 
-/** 首页形态：编辑推荐页 / 推荐流页 */
-export type SiteHomeKind = 'editorial' | 'recommend'
+/** 首页形态：编辑推荐页 / 推荐流页 / 文学社区页 */
+export type SiteHomeKind = 'editorial' | 'recommend' | 'literary'
 
 export interface SiteConfig {
   platformId: NovelPlatformId
@@ -105,10 +110,45 @@ const KUAIYUE_SITE: SiteConfig = {
   authorCenter: true,
 }
 
+/**
+ * 南窗文学城：S4-A 文学社区首页。
+ *
+ * 品牌为灰蓝 + 雾紫 + 浅米白的低饱和配色，排版偏向文学杂志与阅读社区，
+ * 不沿用松果的暖橙推荐流，也不使用大面积营销色块。
+ */
+const LVJIANG_SITE: SiteConfig = {
+  platformId: 'LVJIANG',
+  brand: {
+    badge: '窗',
+    homeLabel: '南窗首页',
+    headerBg: '#3f4c5c',
+    headerBorder: '#2f3947',
+    headerText: '#f4f1ea',
+    navText: '#e2ded4',
+    badgeBg: '#2c3644',
+    badgeBorder: 'rgba(199, 189, 214, 0.5)',
+    badgeText: '#e8e4dc',
+    actionBg: 'rgba(44, 54, 68, 0.62)',
+    actionBorder: 'rgba(199, 189, 214, 0.42)',
+    pageBg: '#f7f5f0',
+    accent: '#4b5a72',
+  },
+  nav: [
+    { id: 'site-featured', label: '作品精选' },
+    { id: 'site-themes', label: '主题阅读' },
+    { id: 'site-catalog', label: '全部作品' },
+  ],
+  home: 'literary',
+  boardOrder: ['RECOMMEND', 'NEW_BOOK', 'READING'],
+  coverTones: LVJIANG_COVER_TONES,
+  authorCenter: true,
+}
+
 /** 已开放站点：首轮只登记书盟与松果 */
 export const SITE_REGISTRY: Readonly<Partial<Record<NovelPlatformId, SiteConfig>>> = {
   ZHONGDIAN: ZHONGDIAN_SITE,
   KUAIYUE: KUAIYUE_SITE,
+  LVJIANG: LVJIANG_SITE,
 }
 
 export function getSiteConfig(platformId: NovelPlatformId): SiteConfig | null {
