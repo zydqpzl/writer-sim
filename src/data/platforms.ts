@@ -112,9 +112,9 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   KUAIYUE: {
     id: 'KUAIYUE',
     name: '松果小说',
-    tagline: '算法驱动型免费流量大厂',
+    tagline: '泛资讯基因的免费阅读平台',
     description:
-      '免费广告分成模式，流量大但算法极其冷酷。书好不一定有人看，追读、完读率决定生死。适合快速起量、赚快钱，但缺乏长期 IP 价值。',
+      '免费阅读加广告分成：读者由资讯与搜索入口转化而来，站内原创签约与渠道授权内容并存。低门槛、强情绪的商业小说是基本盘，现实热点、年代故事与品质类型文学同属生态的一部分。',
     businessModel: 'FREE_AD',
     algorithmFocus: {
       quality: 0.15,
@@ -314,9 +314,9 @@ export const PLATFORMS: Record<NovelPlatformId, NovelPlatform> = {
   LVJIANG: {
     id: 'LVJIANG',
     name: '南窗文学城',
-    tagline: '高黏性社群与 IP 版权摇篮',
+    tagline: '读书社区里长出来的原创签约平台',
     description:
-      '以长情读者和强社群著称，订阅收益一般，但版权改编价值极高。圈子相对封闭，黑粉容易抱团，常因道德细节被举报。适合写高质量群像剧的作者。',
+      '起家于 2011 年前后的阅读交流、书评与主题书单社区，后来逐步建立原创签约体系。相对看重人物塑造与人物关系、情感表达与叙事完成度，也看长期读者与社区讨论的氛围。都市与职场情感、现实人生、社会派悬疑、古代故事与幻想文学都有稳定读者，商业套路文和轻松娱乐作品同样有生存空间。读者中女性比例偏高，但站内不设男女频道。版权潜力会被编辑评估，潜力本身并不等于版权已经成交。',
     businessModel: 'IP_DRIVEN',
     algorithmFocus: {
       quality: 0.4,

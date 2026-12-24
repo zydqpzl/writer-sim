@@ -98,6 +98,7 @@ export default function App() {
     settleEnding,
     startWriterProject,
     applyWriterStrategy,
+    publishActiveWriterDraft,
     chooseWritingSpecialty,
     completeActiveWriterProject,
     abandonActiveWriterProject,
@@ -147,11 +148,18 @@ export default function App() {
 
   const [creationOpen, setCreationOpen] = useState(false)
   const [writerWorkOpen, setWriterWorkOpen] = useState(false)
+  // S3-A：站内作者中心进入写作工坊时的默认平台；普通入口不指定
+  const [writerWorkPlatform, setWriterWorkPlatform] = useState<NovelPlatformId | undefined>(undefined)
   const [debugOpen, setDebugOpen] = useState(false)
   const [achievementOpen, setAchievementOpen] = useState(false)
   const [assetStoreOpen, setAssetStoreOpen] = useState(false)
   // P3-A 当前访问的独立小说网站：单一状态，null 表示未访问任何站点
   const [activeSite, setActiveSite] = useState<NovelPlatformId | null>(null)
+  // S3-A：统一打开写作工坊入口；站内作者中心传入本站平台作为默认平台
+  const openWriterWorkshop = (platformId?: NovelPlatformId) => {
+    setWriterWorkPlatform(platformId)
+    setWriterWorkOpen(true)
+  }
   // 若本地已保存携带卡牌且已有回响，说明上一局已结算但尚未开始新局，优先展示 setup
   const [setupOpen, setSetupOpen] = useState(
     () => legacyProfile.keptCardIds.length > 0 && legacyProfile.totalLegacyPoints > 0,
@@ -1129,7 +1137,7 @@ export default function App() {
                 activeProject={activeProject}
                 onChoose={chooseAction}
                 onStartWork={() => setCreationOpen(true)}
-                onOpenWriterWork={() => setWriterWorkOpen(true)}
+                onOpenWriterWork={() => openWriterWorkshop()}
                 onEmergency={doEmergencyPartTime}
                 onNext={advance}
                 onBurst={() => applyWriterStrategy('writer_burst')}
@@ -1162,7 +1170,9 @@ export default function App() {
           platformId={activeSite}
           source={platformShowcase}
           projects={state.careerProjects}
+          activeProject={activeProject}
           onClose={() => setActiveSite(null)}
+          onOpenWriterWorkshop={(platformId) => openWriterWorkshop(platformId)}
         />
       )}
 
@@ -1183,6 +1193,7 @@ export default function App() {
         isOpen={writerWorkOpen}
         onClose={() => setWriterWorkOpen(false)}
         activeProject={activeProject}
+        initialPlatformId={writerWorkPlatform}
         platforms={OPEN_PLATFORM_LIST}
         marketTrend={state.marketTrend}
         inspirations={state.inspirations}
@@ -1210,6 +1221,7 @@ export default function App() {
           applyMemeHomageToActiveProject(memeId)
           setWriterWorkOpen(false)
         }}
+        onPublishDraft={publishActiveWriterDraft}
         onCompleteProject={() => {
           completeActiveWriterProject()
           setWriterWorkOpen(false)

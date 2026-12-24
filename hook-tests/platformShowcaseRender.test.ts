@@ -549,6 +549,191 @@ async function testDuplicateEntities(): Promise<void> {
 }
 
 /* ============================================================
+ * E. S3-A：松果正式首页与作者中心的渲染口径
+ * ============================================================ */
+
+function scopeCount(container: HTMLElement, scope: string, testId: string): number {
+  return container
+    .querySelectorAll(`[data-testid="${scope}"] [data-testid="${testId}"]`)
+    .length
+}
+
+function findButton(container: HTMLElement, label: string): HTMLButtonElement | null {
+  return (
+    (Array.from(container.querySelectorAll('button')).find(
+      (button) => (button.textContent ?? '').trim() === label,
+    ) as HTMLButtonElement | undefined) ?? null
+  )
+}
+
+async function testKuaiyueRender(): Promise<void> {
+  section('E. 松果正式首页与作者中心渲染（S3-A）')
+
+  // 重复编号：两本同 ID 的在更作品 + 榜单引用该歧义编号
+  const books = [
+    makeBookV3({
+      id: 'npcbook_dup',
+      platformId: 'KUAIYUE',
+      publishedPenName: '果站作者甲',
+      title: '果站作品甲',
+      wordCount: 120_000,
+    }),
+    makeBookV3({
+      id: 'npcbook_dup',
+      platformId: 'KUAIYUE',
+      publishedPenName: '果站作者乙',
+      title: '果站作品乙',
+      wordCount: 90_000,
+    }),
+  ]
+  const board = makeLeaderboardV3('KUAIYUE', 'READING', 4, [
+    makeLeaderboardV3Entry('npc', 'npcbook_dup', 1, { title: '果站作品甲', author: '果站作者甲' }),
+  ])
+  const source = createShowcaseSourceV3(makeEcosystemV3({ books, leaderboards: [board] }))
+
+  const site = await render(
+    React.createElement(NovelSiteOverlay, {
+      platformId: 'KUAIYUE',
+      source,
+      projects: [],
+      onClose: () => {},
+    }),
+  )
+  assert(
+    !!site.container.querySelector('[data-testid="novel-site"]'),
+    'E1 松果站点按注册表渲染',
+  )
+  assertEqual(
+    scopeCount(site.container, 'kuaiyue-catalog', 'site-book-card'),
+    2,
+    'E2 公开书库展示两本同编号作品，不合并、不静默丢弃',
+  )
+  assertEqual(
+    count(site.container, 'site-rank-row'),
+    0,
+    'E3 歧义编号的榜单条目不建立详情链接（不串到另一本作品）',
+  )
+  assert(!!findButton(site.container, '作者中心'), 'E4 松果提供站内作者中心入口')
+  assert(keyWarnings().length === 0, 'E5 松果首页渲染无 React 重复 key 警告')
+  site.unmount()
+
+  // 作者中心：真实草稿 / 审核中 / 公开连载三种状态
+  const authorProjects = [
+    makePlayerProjectFixture({
+      id: 'project-draft',
+      platformId: 'KUAIYUE',
+      title: '果站草稿',
+      penName: '果壳码字人',
+      stage: 'CONCEPT',
+      signed: false,
+      dayLaunched: undefined,
+      wordCount: 0,
+      totalChapters: 0,
+      publication: { synopsis: '', draftWords: 1_200, draftQuality: 4 },
+    }),
+    makePlayerProjectFixture({
+      id: 'project-review',
+      platformId: 'KUAIYUE',
+      title: '果站审核中',
+      penName: '果壳码字人',
+      stage: 'CONCEPT',
+      signed: false,
+      dayLaunched: undefined,
+      wordCount: 0,
+      totalChapters: 0,
+      publication: {
+        synopsis: '审核中的书',
+        draftWords: 0,
+        draftQuality: 0,
+        review: { dueDay: 5, words: 1_200, quality: 4 },
+      },
+    }),
+    makePlayerProjectFixture({
+      id: 'project-public',
+      platformId: 'KUAIYUE',
+      title: '果站连载',
+      penName: '果壳码字人',
+      stage: 'CONCEPT',
+      signed: false,
+      dayLaunched: undefined,
+      wordCount: 2_500,
+      totalChapters: 1,
+      stats: { totalRevenue: 320, totalFansGained: 12, bugOrControversy: 0, ipValue: 0 },
+      publication: { synopsis: '已公开的书', draftWords: 800, draftQuality: 2, firstPublishedDay: 3 },
+    }),
+    // 其他平台的私人作品不得出现在松果作者中心
+    makePlayerProjectFixture({
+      id: 'project-zhongdian',
+      platformId: 'ZHONGDIAN',
+      title: '书盟私人作品',
+      penName: '书盟笔名',
+      stage: 'SERIALIZING',
+      dayLaunched: 2,
+      wordCount: 90_000,
+    }),
+  ]
+
+  const center = await render(
+    React.createElement(NovelSiteOverlay, {
+      platformId: 'KUAIYUE',
+      source: createShowcaseSourceV3(makeEcosystemV3({})),
+      projects: authorProjects,
+      activeProject: authorProjects[0],
+      onClose: () => {},
+      onOpenWriterWorkshop: () => {},
+    }),
+  )
+  const authorButton = findButton(center.container, '作者中心')
+  assert(!!authorButton, 'E6 作者中心入口可点击')
+  await act(async () => {
+    authorButton?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  })
+  const authorCenter = center.container.querySelector('[data-testid="site-author-center"]')
+  assert(!!authorCenter, 'E7 点击后进入作者中心')
+  assertEqual(count(center.container, 'author-project'), 3, 'E8 只汇总本站三本作品')
+  const authorText = authorCenter?.textContent ?? ''
+  assert(authorText.includes('果站草稿') && authorText.includes('待发布草稿 1,200 字'), 'E9 草稿作品展示真实草稿字数')
+  assert(authorText.includes('首章审核中') && authorText.includes('预计第 5 天出结果'), 'E10 审核中作品展示审核状态与预计日期')
+  assert(authorText.includes('已公开 2,500 字 · 1 章') && authorText.includes('¥320'), 'E11 公开作品展示公开字数、章数与平台真实收益')
+  assert(!authorText.includes('书盟私人作品') && !authorText.includes('书盟中文网'), 'E12 不展示其他平台的私人作品')
+  assert(authorText.includes('进入写作工坊'), 'E13 有在更作品时提供工坊入口')
+  assert(keyWarnings().length === 0, 'E14 作者中心渲染无 React 重复 key 警告')
+  center.unmount()
+
+  // S4-A：南窗已登记，改为真实渲染文学社区首页
+  const lvjiang = await render(
+    React.createElement(NovelSiteOverlay, {
+      platformId: 'LVJIANG',
+      source,
+      projects: [],
+      onClose: () => {},
+    }),
+  )
+  assertEqual(
+    lvjiang.container.querySelectorAll('[data-testid="lvjiang-masthead"]').length,
+    1,
+    'E15 已登记的南窗渲染独立文学社区首页',
+  )
+  lvjiang.unmount()
+
+  // 未登记站点仍然不渲染
+  const unsupported = await render(
+    React.createElement(NovelSiteOverlay, {
+      platformId: 'FENGXING',
+      source,
+      projects: [],
+      onClose: () => {},
+    }),
+  )
+  assertEqual(
+    unsupported.container.querySelectorAll('[data-testid="novel-site"]').length,
+    0,
+    'E16 未登记站点（风行）不渲染空壳页面',
+  )
+  unsupported.unmount()
+}
+
+/* ============================================================
  * 执行
  * ============================================================ */
 
@@ -556,6 +741,7 @@ await testSiteV3()
 await testPanelV3()
 await testV2Render()
 await testDuplicateEntities()
+await testKuaiyueRender()
 
 console.error = originalConsoleError
 console.log(`\n=== P3-B1-B3b 真实组件渲染：${passed} 通过，${failed} 失败 ===`)

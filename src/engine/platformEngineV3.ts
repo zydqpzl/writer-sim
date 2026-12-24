@@ -110,7 +110,10 @@ export function generateInitialEcosystemV3(
 
   for (const platformId of Object.keys(PLATFORMS) as NovelPlatformId[]) {
     for (let i = 0; i < countPerPlatform; i++) {
-      const roll = rollNpcProfile(platformId, rng)
+      const activeTitles = books
+        .filter((book) => book.platformId === platformId && book.status === 'ACTIVE')
+        .map((book) => book.title)
+      const roll = rollNpcProfile(platformId, rng, activeTitles)
       const authorId = allocateAuthorId()
       const bookId = allocateBookId()
       authors.push({
@@ -136,6 +139,7 @@ export function generateInitialEcosystemV3(
         readerRetention: roll.readerRetention,
         consecutiveDailyUpdates: roll.consecutiveDailyUpdates,
         bookAgeDays: roll.bookAgeDays,
+        ...(roll.siteMeta ? { siteMeta: roll.siteMeta } : {}),
       })
     }
   }
@@ -749,7 +753,10 @@ export function simulatePlatformDailyV3(input: PlatformDailyInputV3): PlatformDa
       (book) => book.platformId === platformId && book.status === 'ACTIVE',
     ).length
     for (let i = activeCount; i < targetPerPlatform; i++) {
-      const roll = rollNpcProfile(platformId, rng)
+      const activeTitles = ecosystem.books
+        .filter((book) => book.platformId === platformId && book.status === 'ACTIVE')
+        .map((book) => book.title)
+      const roll = rollNpcProfile(platformId, rng, activeTitles)
       const authorId = allocateAuthorId()
       const bookId = allocateBookId()
       ecosystem.authors.push({
@@ -775,6 +782,7 @@ export function simulatePlatformDailyV3(input: PlatformDailyInputV3): PlatformDa
         readerRetention: roll.readerRetention,
         consecutiveDailyUpdates: roll.consecutiveDailyUpdates,
         bookAgeDays: roll.bookAgeDays,
+        ...(roll.siteMeta ? { siteMeta: roll.siteMeta } : {}),
       })
       resupplied.push({ day: input.day, platformId, authorId, bookId })
     }

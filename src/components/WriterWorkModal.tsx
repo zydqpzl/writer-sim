@@ -1,10 +1,15 @@
 import { planWritingAction, usesWritingPractice } from '../engine/writingPractice'
-import { useMemo, useState } from 'react'
+import {
+  commercialDistributionTerm,
+  evaluateCommercialDistribution,
+} from '../engine/commercialEligibility'
+import { useEffect, useMemo, useState } from 'react'
 import { BOOK_TAGS, BOOK_TAG_BY_ID, isTagCompatibleWithGenre } from '../data/bookTags'
 import { GENRES, GENRE_BY_ID } from '../data/genres'
 import { GIMMICKS, GIMMICK_BY_ID } from '../data/gimmicks'
 import { getTrendMatches } from '../data/marketTrends'
 import { PLATFORMS } from '../data/platforms'
+import { supportsDraftPublication } from '../data/publicationRules'
 import { NOVEL_STYLE_TRAITS } from '../data/novelStyleTraits'
 import {
   WRITER_ACTIONS,
@@ -53,12 +58,15 @@ interface Props {
   maxStress: number
   actedThisSlot: boolean
   defaultPenName?: string
+  /** 打开时默认选中的平台（站内作者中心进入时固定为本站） */
+  initialPlatformId?: NovelPlatformId
   writerCareerProfile: WriterCareerProfile
   authorProfile: AuthorProfile
   onStartProject: (platformId: NovelPlatformId, draft: BookCreationDraft) => void
   onApplyStrategy: (actionId: string) => void
   onInjectInspiration: (inspirationId: string) => void
   onHomageMeme: (memeId: string) => void
+  onPublishDraft: () => void
   onCompleteProject: () => void
   onAbandonProject: () => void
 }
@@ -166,12 +174,14 @@ export default function WriterWorkModal({
   maxStress,
   actedThisSlot,
   defaultPenName = '咸鱼作者',
+  initialPlatformId,
   writerCareerProfile,
   authorProfile,
   onStartProject,
   onApplyStrategy,
   onInjectInspiration,
   onHomageMeme,
+  onPublishDraft,
   onCompleteProject,
   onAbandonProject,
 }: Props) {
@@ -179,7 +189,7 @@ export default function WriterWorkModal({
   void inspirations
   void onInjectInspiration
 
-  const [selectedPlatformId, setSelectedPlatformId] = useState<NovelPlatformId>(platforms[0]?.id ?? 'ZHONGDIAN')
+  const [selectedPlatformId, setSelectedPlatformId] = useState<NovelPlatformId>(initialPlatformId ?? platforms[0]?.id ?? 'ZHONGDIAN')
   const [setupMode, setSetupMode] = useState<SetupMode>('custom')
   const [draft, setDraft] = useState<BookCreationDraft>(() => ({
     penName: defaultPenName,
@@ -191,8 +201,17 @@ export default function WriterWorkModal({
     styleTraits: [],
   }))
 
+  // 站内作者中心进入时固定默认平台；普通入口不传该参数，保持原有选择
+  useEffect(() => {
+    if (isOpen && initialPlatformId) setSelectedPlatformId(initialPlatformId)
+  }, [isOpen, initialPlatformId])
+
   const selectedPlatform = PLATFORMS[selectedPlatformId]
   const projectPlatform = activeProject ? PLATFORMS[activeProject.platformId] : selectedPlatform
+  // S3-B2：商业分发状态与日结、榜单候选共用同一份判定
+  const activeCommercial = activeProject
+    ? evaluateCommercialDistribution(activeProject)
+    : null
 
   const preview = useMemo(() => computeDraftPreview(draft), [draft])
   const complexityPreview = useMemo(() => computeNovelComplexity(draft), [draft])
@@ -441,6 +460,19 @@ export default function WriterWorkModal({
                       </div>
                     </div>
                   </div>
+
+                  {supportsDraftPublication(selectedPlatformId) && (
+                    <label className="grid gap-1 text-xs font-medium text-slate-700">
+                      作品简介（选填）
+                      <textarea
+                        value={draft.synopsis ?? ''}
+                        onChange={(e) => setDraft((d) => ({ ...d, synopsis: e.target.value }))}
+                        rows={2}
+                        maxLength={300}
+                        className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                      />
+                    </label>
+                  )}
 
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">主题材</label>
@@ -805,7 +837,9 @@ export default function WriterWorkModal({
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-700">{projectPlatform.name}</span>
                   <span className={`chip ${STAGE_CHIP[activeProject.stage]}`}>
-                    {STAGE_LABELS[activeProject.stage]}
+                    {activeProject.stage === 'CONCEPT' && activeProject.publication
+                      ? activeProject.publication.firstPublishedDay !== undefined ? '连载中' : '待发布'
+                      : STAGE_LABELS[activeProject.stage]}
                   </span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2 text-slate-500">
@@ -816,17 +850,49 @@ export default function WriterWorkModal({
                   <span>· {GIMMICK_BY_ID[activeProject.gimmick].name}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-slate-500">
-                  <span>{(activeProject.wordCount / 10000).toFixed(1)} 万字</span>
+                  <span>{activeProject.wordCount.toLocaleString('zh-CN')} 字</span>
                   <span>·</span>
-                  <span>{activeProject.totalChapters} 章</span>
+                  <span>{activeProject.publication && '已发布 '}{activeProject.totalChapters} 章</span>
                   <span>·</span>
-                  <span>追读 {(activeProject.readerRetention * 100).toFixed(1)}%</span>
+                  <span>{activeProject.publication && !activeProject.signed ? '未签约' : `追读 ${(activeProject.readerRetention * 100).toFixed(1)}%`}</span>
                   {activeProject.blackHorseTriggered && (
                     <span className="chip bg-violet-50 text-violet-700">黑马潜能</span>
                   )}
                 </div>
               </div>
 
+              {activeProject.publication && (
+                <section className="rounded-xl border border-slate-200 p-3 text-xs" aria-label="草稿与发布">
+                  <div className="font-semibold text-slate-700">草稿与发布</div>
+                  <p className="mt-1 text-slate-600">
+                    待发布草稿 {activeProject.publication.draftWords.toLocaleString('zh-CN')} 字
+                    {activeProject.publication.firstPublishedDay === undefined ? ' · 尚未公开' : ' · 公开连载中'}
+                  </p>
+                  {activeCommercial && (
+                    <p
+                      data-testid="workshop-commercial-status"
+                      data-eligible={activeCommercial.eligible ? 'true' : 'false'}
+                      className={[
+                        'mt-1 leading-relaxed',
+                        activeCommercial.eligible ? 'text-emerald-700' : 'text-slate-500',
+                      ].join(' ')}
+                    >
+                      {commercialDistributionTerm(activeProject.platformId)}：{activeCommercial.label} · {activeCommercial.detail}
+                    </p>
+                  )}
+                  {activeProject.publication.review ? (
+                    <p className="mt-2 text-slate-600">
+                      首章审核中，预计第 {activeProject.publication.review.dueDay} 天公开。你可以继续写下一章。
+                    </p>
+                  ) : (
+                    <button type="button" onClick={onPublishDraft}
+                      disabled={activeProject.publication.draftWords === 0}
+                      className="mt-2 rounded-lg bg-brand-500 px-3 py-1.5 text-white disabled:opacity-50">
+                      {activeProject.publication.firstPublishedDay === undefined ? '提交首章审核' : '发布这一章'}
+                    </button>
+                  )}
+                </section>
+              )}
               {/* 作品操作 */}
               <section>
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
@@ -837,6 +903,7 @@ export default function WriterWorkModal({
                     <button
                       type="button"
                       onClick={onCompleteProject}
+                      disabled={(activeProject.publication?.draftWords ?? 0) > 0}
                       className="rounded-lg bg-emerald-100 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-200"
                     >
                       完结本书

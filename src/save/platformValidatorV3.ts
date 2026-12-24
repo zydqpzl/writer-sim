@@ -13,10 +13,13 @@
  */
 
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
+// S4-B：作品级可选公开元数据按作品所属平台校验分类 ID
+import { isSiteCategoryIdForPlatform } from '../data/siteCategories'
 import type {
   BoardType,
   NPCCreatorStatus,
   NPCCreatorStyle,
+  NovelPlatformId,
 } from '../types/platform'
 import type {
   LeaderboardEntryV3,
@@ -47,7 +50,7 @@ const AUTHOR_KEYS = [
   'hasMetPlayer',
 ] as const
 
-const BOOK_KEYS = [
+const BOOK_REQUIRED_KEYS = [
   'id',
   'authorId',
   'platformId',
@@ -63,6 +66,11 @@ const BOOK_KEYS = [
   'consecutiveDailyUpdates',
   'bookAgeDays',
 ] as const
+
+// S3-B1：siteMeta 是可选字段，不进入必填列表
+const BOOK_KEYS = [...BOOK_REQUIRED_KEYS, 'siteMeta'] as const
+
+const BOOK_SITE_META_KEYS = ['categoryId', 'synopsis'] as const
 
 const LEADERBOARD_KEYS = ['platformId', 'boardType', 'entries', 'updatedDay'] as const
 
@@ -286,7 +294,34 @@ function validateBook(
   }
   const errorCountBefore = errors.length
   checkUnknownKeys(value, BOOK_KEYS, path, errors)
-  checkRequiredKeys(value, BOOK_KEYS, path, errors)
+  checkRequiredKeys(value, BOOK_REQUIRED_KEYS, path, errors)
+
+  // S3-B1：可选公开作品元数据；存在时才校验结构，旧作品缺失即保持未分类
+  // S4-B：分类 ID 必须属于该作品所属平台（松果与南窗不可互用）
+  if (value.siteMeta !== undefined) {
+    if (!isPlainObject(value.siteMeta)) {
+      errors.push({ path: `${path}.siteMeta`, message: '必须是对象' })
+    } else {
+      checkUnknownKeys(value.siteMeta, BOOK_SITE_META_KEYS, `${path}.siteMeta`, errors)
+      checkRequiredKeys(value.siteMeta, BOOK_SITE_META_KEYS, `${path}.siteMeta`, errors)
+      const bookPlatformId =
+        typeof value.platformId === 'string' && PLATFORM_ID_SET.has(value.platformId)
+          ? (value.platformId as NovelPlatformId)
+          : null
+      if (
+        bookPlatformId !== null &&
+        !isSiteCategoryIdForPlatform(bookPlatformId, value.siteMeta.categoryId)
+      ) {
+        errors.push({ path: `${path}.siteMeta.categoryId`, message: '站点分类 ID 无效' })
+      }
+      if (
+        typeof value.siteMeta.synopsis !== 'string' ||
+        value.siteMeta.synopsis.trim().length === 0
+      ) {
+        errors.push({ path: `${path}.siteMeta.synopsis`, message: '简介必须是非空字符串' })
+      }
+    }
+  }
 
   for (const field of ['id', 'authorId', 'publishedPenName', 'title'] as const) {
     if (typeof value[field] !== 'string') {

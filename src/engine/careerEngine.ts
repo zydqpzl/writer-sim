@@ -40,7 +40,9 @@ import { GENRE_BY_ID } from '../data/genres'
 import { GIMMICK_BY_ID } from '../data/gimmicks'
 import { INSPIRATION_BY_ID } from '../data/inspirations'
 import { PLATFORMS, getPlatformAuthorRank } from '../data/platforms'
+import { getPublicationRule } from '../data/publicationRules'
 import { computeAlgorithmMatchScore } from './platformEngine'
+import { hasAdRevenueEligibility } from './commercialEligibility'
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
 import type { NovelPlatform, NovelPlatformId } from '../types/platform'
 import { GROWTH_CURVE_BY_ID } from '../data/growthCurves'
@@ -1176,7 +1178,6 @@ function recalcWriterProgress(p: WriterProject): WriterProject {
 function trySign(
   p: WriterProject,
   platform: NovelPlatform,
-  _day: number,
   rng: () => number = Math.random,
   contractDifficultyModifier: number = 0,
 ): { project: WriterProject; log?: string; signed: boolean } {
@@ -1235,9 +1236,18 @@ function tryLaunch(p: WriterProject, day: number): { project: WriterProject; log
       },
       readerRetention: clamp(p.readerRetention + 0.1, 0, 1),
     }
+    // S3-B2：满二十万字仍是既有经营成长里程碑，但不再等同于「开始广告收益」
+    // S4-A：南窗为 IP 向平台，不套用订阅站的「首订」说法，也不虚构版权成交。
+    const launchModel = PLATFORMS[p.platformId].businessModel
+    const launchLog =
+      launchModel === 'FREE_AD'
+        ? `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，进入平台重点运营阶段，站内分发继续加大。`
+        : launchModel === 'IP_DRIVEN'
+          ? `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架，进入站内推荐与长线运营。`
+          : `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架！首订大战开始。`
     return {
       project: recalcWriterProgress(next),
-      log: `《${next.title}》满 ${WRITER_LAUNCH_WORD_COUNT.toLocaleString('zh-CN')} 字，正式上架！首订大战开始。`,
+      log: launchLog,
     }
   }
   return { project: p }
@@ -1392,6 +1402,63 @@ function generateReaderComment(
   return randomPick(buckets, rng)
 }
 
+/** 草稿字数和打磨收益在发布之前不计入公开连载。 */
+export function addWriterDraft(project: WriterProject, words: number, quality = 0): WriterProject {
+  if (!project.publication) return project
+  return {
+    ...project,
+    publication: {
+      ...project.publication,
+      draftWords: Math.max(0, project.publication.draftWords + words),
+      draftQuality: project.publication.draftQuality + quality,
+    },
+  }
+}
+
+function releaseWriterChapter(
+  project: WriterProject,
+  day: number,
+  words: number,
+  quality: number,
+): WriterProject {
+  return recalcWriterProgress({
+    ...project,
+    wordCount: project.wordCount + words,
+    totalChapters: project.totalChapters + 1,
+    dailyWordCount: project.dailyWordCount + words,
+    lastUpdatedDay: day,
+    consecutiveDailyUpdates: project.totalChapters === 0
+      ? 1
+      : project.lastUpdatedDay === day
+        ? project.consecutiveDailyUpdates
+        : project.lastUpdatedDay === day - 1
+          ? project.consecutiveDailyUpdates + 1
+          : 1,
+    quality: clamp(project.quality + quality, 0, 100),
+  })
+}
+
+export function submitOrPublishWriterDraft(project: WriterProject, day: number): WriterProject {
+  const publication = project.publication
+  if (!publication || publication.review || publication.draftWords <= 0 ||
+      project.stage === 'COMPLETED' || project.stage === 'ABANDONED') return project
+
+  const { draftWords, draftQuality } = publication
+  const cleared = { ...publication, draftWords: 0, draftQuality: 0 }
+  if (publication.firstPublishedDay === undefined) {
+    const reviewDays = getPublicationRule(project.platformId)?.reviewDays ?? 1
+    return {
+      ...project,
+      publication: { ...cleared, review: { dueDay: day + reviewDays, words: draftWords, quality: draftQuality } },
+    }
+  }
+
+  const released = releaseWriterChapter({ ...project, publication: cleared }, day, draftWords, draftQuality)
+  const signed = trySign(released, PLATFORMS[released.platformId]).project
+  // 书盟订阅上架需要签约，免费连载独立于上架。
+  return signed.signed ? trySerializing(tryLaunch(signed, day).project) : signed
+}
+
 /** 对 WriterProject 执行一个写作动作 */
 export function applyWriterAction(
   project: WriterProject,
@@ -1418,6 +1485,21 @@ export function applyWriterAction(
   }
   const practicedWriting = usesWritingPractice(action)
   const earlyPractice = practicedWriting && project.stage === 'CONCEPT'
+
+  if (project.publication) {
+    const author = state?.authorProfile
+    const authorProfile = author
+      ? (practicedWriting
+        ? recordWritingPractice(author, action, currentDay)
+        : { ...author, skills: growAuthorSkills(action, author.skills) })
+      : undefined
+    return {
+      project: addWriterDraft(project, action.wordCountAdd, action.effects.qualityAdd),
+      playerDelta: { energy: action.cost.energy, stress: action.cost.stress, savings: action.cost.money },
+      logs: [`【${action.name}】写了 ${action.wordCountAdd.toLocaleString('zh-CN')} 字，已留在草稿中。`],
+      authorProfile,
+    }
+  }
 
   const logs: string[] = []
   let next: WriterProject = { ...project }
@@ -1514,7 +1596,7 @@ export function applyWriterAction(
         state.writerCareerProfile.platformCareer[project.platformId].totalFans,
       ).currentRank
     : undefined
-  const signResult = trySign(next, platform, currentDay, rng, rankEffects?.contractDifficultyModifier)
+  const signResult = trySign(next, platform, rng, rankEffects?.contractDifficultyModifier)
   if (signResult.log) logs.push(signResult.log)
   next = signResult.project
 
@@ -1624,6 +1706,22 @@ export function dailyTickWriter(
     }
   }
 
+  if (project.publication && project.publication.firstPublishedDay === undefined) {
+    const { review, ...publication } = project.publication
+    if (!review || review.dueDay > currentDay) {
+      return { project, playerDelta: {}, logs: [] }
+    }
+    const published = releaseWriterChapter({
+      ...project,
+      publication: { ...publication, firstPublishedDay: currentDay },
+    }, currentDay, review.words, review.quality)
+    return {
+      project: published,
+      playerDelta: {},
+      logs: [`《${project.title}》首章审核通过，已在${PLATFORMS[project.platformId].name}公开连载。`],
+    }
+  }
+
   const logs: string[] = []
   let next: WriterProject = { ...project }
 
@@ -1664,15 +1762,17 @@ export function dailyTickWriter(
   let exposure = applyGrowthCurve(next, rawExposure, bookAgeDays)
 
   // 应用作家等级带来的新书流量扶持
-  exposure *= 1 + (rankEffects.newBookBoostBonus ?? 0)
+  exposure *= next.publication && !next.signed ? 0.05 : 1 + (rankEffects.newBookBoostBonus ?? 0)
   next.metrics = {
     ...next.metrics,
     viewsOrReaders: next.metrics.viewsOrReaders + exposure,
   }
 
   // 4. 收益计算：按平台变现模型差异化 × 算法匹配度加成
+  // S3-B2：免费广告平台按「首章公开 + 已签约 + 有公开章节」判定；
+  // 其他平台与未启用 publication 的历史作品继续沿用原门槛。
   let revenue = 0
-  if (next.signed) {
+  if (hasAdRevenueEligibility(next)) {
     const effectiveReads = exposure * next.readerRetention
     switch (platform.businessModel) {
       case 'SUBSCRIPTION':
@@ -1718,7 +1818,13 @@ export function dailyTickWriter(
   // 刚上架的作品有首订加成
   if (next.stage === 'LAUNCHED' && next.dayLaunched === currentDay - 1) {
     revenue *= 2
-    logs.push(`《${next.title}》上架首日首订结算！`)
+    logs.push(
+      platform.businessModel === 'FREE_AD'
+        ? `《${next.title}》进入重点运营首日，平台加大站内分发。`
+        : platform.businessModel === 'IP_DRIVEN'
+          ? `《${next.title}》上架首日，站内推荐位陆续放出。`
+          : `《${next.title}》上架首日首订结算！`,
+    )
   }
 
   // 5. 文风特质影响留存与转化
@@ -1900,6 +2006,7 @@ export function abandonWriterProject(
   let next: WriterProject = {
     ...project,
     stage: 'ABANDONED',
+    ...(project.publication && { publication: { ...project.publication, review: undefined } }),
     phase: 'ABANDONED',
     readerRetention: clamp(project.readerRetention + WRITER_ABANDON_RETENTION_PENALTY, 0, 1),
     readerMood: -80,

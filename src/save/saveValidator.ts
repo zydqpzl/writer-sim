@@ -15,6 +15,8 @@
 
 import { LEGACY_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION } from './saveTypes'
 import { NOVEL_PLATFORM_IDS } from '../types/platform'
+// S4-B：作品级可选公开元数据按作品所属平台校验分类 ID
+import { isSiteCategoryIdForPlatform } from '../data/siteCategories'
 import type { ActionType, LifePath } from '../types/game'
 import type {
   AuthorEvolutionStage,
@@ -365,6 +367,21 @@ function validateCareerProjects(
       })
     }
 
+    if (item.professionType === 'WRITER' && item.publication !== undefined) {
+      const publication = item.publication
+      const nonNegativeInt = (value: unknown) =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      const validReview = (review: unknown) => isPlainObject(review)
+        && nonNegativeInt(review.dueDay) && nonNegativeInt(review.words) && review.words !== 0
+        && isValidNumber(review.quality)
+      if (!isPlainObject(publication) || typeof publication.synopsis !== 'string' ||
+          !nonNegativeInt(publication.draftWords) || !isValidNumber(publication.draftQuality) ||
+          (publication.firstPublishedDay !== undefined && !nonNegativeInt(publication.firstPublishedDay)) ||
+          (publication.review !== undefined && (publication.firstPublishedDay !== undefined || !validReview(publication.review)))) {
+        errors.push({ path: `${itemPath}.publication`, message: '作品草稿或发布记录无效' })
+      }
+    }
+
     // 三维核心质量与生产进度：只检查有限数字，不限制范围。
     const numericFields = [
       'quality',
@@ -685,6 +702,30 @@ function validatePlatformNpcs(value: unknown, errors: ValidationError[], basePat
       if (!isValidNumber(npc[field])) errors.push({ path: `${path}.${field}`, message: '必须是有效数字' })
     }
     if (typeof npc.hasMetPlayer !== 'boolean') errors.push({ path: `${path}.hasMetPlayer`, message: '必须是布尔值' })
+    // S3-B1：可选公开作品元数据；存在时才校验，旧记录缺失即保持未分类
+    // S4-B：分类 ID 必须属于该作品所属平台（松果与南窗不可互用）
+    if (npc.siteMeta !== undefined) {
+      if (!isPlainObject(npc.siteMeta)) {
+        errors.push({ path: `${path}.siteMeta`, message: '必须是对象' })
+      } else {
+        const npcPlatformId =
+          typeof npc.platformId === 'string' && NOVEL_PLATFORM_ID_SET.has(npc.platformId)
+            ? (npc.platformId as NovelPlatformId)
+            : null
+        if (
+          npcPlatformId !== null &&
+          !isSiteCategoryIdForPlatform(npcPlatformId, npc.siteMeta.categoryId)
+        ) {
+          errors.push({ path: `${path}.siteMeta.categoryId`, message: '站点分类 ID 无效' })
+        }
+        if (
+          typeof npc.siteMeta.synopsis !== 'string' ||
+          npc.siteMeta.synopsis.trim().length === 0
+        ) {
+          errors.push({ path: `${path}.siteMeta.synopsis`, message: '简介必须是非空字符串' })
+        }
+      }
+    }
   }
 }
 

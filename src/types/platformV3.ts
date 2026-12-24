@@ -16,6 +16,7 @@ import type {
   NPCCreatorStatus,
   NPCCreatorStyle,
   NPCInteraction,
+  NpcBookSiteMeta,
   NovelPlatformId,
   PlatformMemeTrend,
   PlatformRumor,
@@ -67,6 +68,11 @@ export interface NPCBook {
   consecutiveDailyUpdates: number
   /** 当前作品已连载天数 */
   bookAgeDays: number
+  /**
+   * 可选的公开作品元数据（S3-B1）：站点分类 ID + 简介。
+   * 属于作品，不替代全局主题材；旧作品没有该字段时保持未分类。
+   */
+  siteMeta?: NpcBookSiteMeta
 }
 
 /** v3 榜单条目：npc 条目 id 指向 NPCBook.id，player 条目 id 保持 WriterProject.id */

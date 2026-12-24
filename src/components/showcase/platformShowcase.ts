@@ -22,6 +22,7 @@ import type {
   NPCCreator,
   NPCCreatorStatus,
   NPCCreatorStyle,
+  NpcBookSiteMeta,
   NPCInteraction,
   NovelPlatformId,
   PlatformMemeTrend,
@@ -33,6 +34,7 @@ import type {
   NPCInteractionV3,
   PlatformEcosystemStateV3,
 } from '../../types/platformV3'
+import { hasCommercialDistribution } from '../../engine/commercialEligibility'
 
 /* ============================================================
  * 展示数据来源：v2 / v3 明确区分
@@ -97,6 +99,12 @@ export interface ShowcaseShelfBook {
   author: string
   wordCount: number
   statusLabel: string
+  /** 作品简介：玩家作品取 publication.synopsis，NPC 作品取保存的 siteMeta.synopsis */
+  synopsis?: string
+  /** 站点分类 ID：只来自作品自身保存的分类，不按书名或题材猜测 */
+  categoryId?: string
+  chapterCount?: number
+  lastUpdatedDay?: number
   isMine: boolean
 }
 
@@ -230,7 +238,12 @@ const PLAYER_STATUS_LABEL: Record<string, string> = {
   COMPLETED: '已完结',
 }
 
-/** 是否已在读者端公开（未上架项目、已太监项目均不公开） */
+/**
+ * 是否已在读者端公开（未上架项目、已太监项目均不公开）。
+ *
+ * 这是「已上架」这一传统信号，仍用于公开目录；S3-B2 起推荐与榜单候选
+ * 改由 `hasCommercialDistribution` 判定，免费广告作品签约后即可获得资格。
+ */
 export function isPubliclyLaunched(project: WriterProject): boolean {
   return (
     project.dayLaunched !== undefined &&
@@ -269,6 +282,23 @@ function shelfKeyOf(
 ): string {
   const encoded = encodeKeyId(id)
   return duplicated ? `${prefix}-${encoded}#${ordinal}` : `${prefix}-${encoded}`
+}
+
+/**
+ * 世界范围内的出现序号：按来源数组下标顺序计算，与后续「是否公开 / 是否本站」的
+ * 筛选完全无关。
+ *
+ * 若序号按筛选后的子集重新计数，同一作品在「公开目录（含免费连载）」与
+ * 「推荐候选（仅已上架）」两个集合里会得到不同展示键，从榜单跳到详情会指错作品。
+ * 序号改为世界范围固定后，同一条作品在任意展示集合中的渲染键完全一致。
+ */
+function collectStableOrdinals(ids: readonly string[]): number[] {
+  const seen = new Map<string, number>()
+  return ids.map((id) => {
+    const ordinal = (seen.get(id) ?? 0) + 1
+    seen.set(id, ordinal)
+    return ordinal
+  })
 }
 
 /**
@@ -326,6 +356,8 @@ interface NpcWorkView {
   status: NPCCreatorStatus
   hype: number
   wordCount: number
+  /** 作品级可选公开元数据（S3-B1）；旧作品没有该字段时为 undefined */
+  siteMeta?: NpcBookSiteMeta
 }
 
 /**
@@ -367,6 +399,7 @@ function collectNpcWorks(source: PlatformShowcaseSource): NpcWorkView[] {
       status: npc.status,
       hype: npc.hype,
       wordCount: npc.wordCount,
+      ...(npc.siteMeta ? { siteMeta: npc.siteMeta } : {}),
     }))
   }
 
@@ -384,6 +417,7 @@ function collectNpcWorks(source: PlatformShowcaseSource): NpcWorkView[] {
       status: book.status,
       hype: book.hype,
       wordCount: book.wordCount,
+      ...(book.siteMeta ? { siteMeta: book.siteMeta } : {}),
     }
   })
 }
@@ -442,6 +476,7 @@ export function getShowcaseShelfBooks(
   source: PlatformShowcaseSource,
   platformId: NovelPlatformId,
   projects: readonly CareerProject[],
+  includeFreeSerials = false,
 ): ShowcaseShelfBook[] {
   const writerProjects = projects.filter(isWriterProject)
   const platformProjects = writerProjects.filter(
@@ -450,18 +485,33 @@ export function getShowcaseShelfBooks(
   // 唯一性判定在世界范围（全部玩家项目 / 全部 NPC 作品，含跨平台与未公开），
   // 不能先按平台筛选再计数，否则跨平台的重复编号会被误判为唯一。
   const projectCounts = countIds(writerProjects.map((project) => project.id))
-  const projectOrdinals = new Map<string, number>()
+  // 序号同样在世界范围固定：同一作品在任何展示集合中的展示键都不变
+  const worldProjectOrdinals = collectStableOrdinals(
+    writerProjects.map((project) => project.id),
+  )
+  const projectOrdinalByIdentity = new Map<WriterProject, number>()
+  writerProjects.forEach((project, index) => {
+    projectOrdinalByIdentity.set(project, worldProjectOrdinals[index])
+  })
 
   const mine: ShowcaseShelfBook[] = platformProjects
-    .filter(isPubliclyLaunched)
+    .filter((project) => {
+      if (includeFreeSerials) {
+        // 公开目录：已上架作品 + 符合公开条件的免费连载（含未签约）
+        return isPubliclyLaunched(project) || (
+          project.publication?.firstPublishedDay !== undefined && project.totalChapters > 0
+        )
+      }
+      // 推荐与榜单候选：S3-B2 起免费广告作品按公共商业分发资格判定，
+      // 未签约的公开作品只进公开目录，不获得商业候选资格。
+      return hasCommercialDistribution(project)
+    })
     .map((project) => {
-      const ordinal = (projectOrdinals.get(project.id) ?? 0) + 1
-      projectOrdinals.set(project.id, ordinal)
       return {
         key: shelfKeyOf(
           'project',
           project.id,
-          ordinal,
+          projectOrdinalByIdentity.get(project) ?? 1,
           (projectCounts.get(project.id) ?? 0) > 1,
         ),
         entityType: 'player' as const,
@@ -469,7 +519,10 @@ export function getShowcaseShelfBooks(
         title: project.title,
         author: project.penName,
         wordCount: project.wordCount,
-        statusLabel: PLAYER_STATUS_LABEL[project.stage] ?? '连载中',
+        statusLabel: project.stage === 'ABANDONED' ? '已停更' : PLAYER_STATUS_LABEL[project.stage] ?? '连载中',
+        synopsis: project.publication?.synopsis,
+        chapterCount: project.totalChapters,
+        lastUpdatedDay: project.lastUpdatedDay,
         isMine: true,
       }
     })
@@ -478,14 +531,17 @@ export function getShowcaseShelfBooks(
   const allWorks = collectNpcWorks(source)
   // 同行作品编号同样在世界范围内判定唯一性（含其他平台与已完结作品）
   const workCounts = countIds(allWorks.map((work) => work.id))
-  const platformWorks = allWorks.filter((work) => work.platformId === platformId)
-  const workOrdinals = new Map<string, number>()
+  // 序号按世界范围（全部平台、全部状态）固定，先筛选再计数会让同一作品换键
+  const worldWorkOrdinals = collectStableOrdinals(allWorks.map((work) => work.id))
 
-  const others: ShowcaseShelfBook[] = platformWorks
-    .filter((work) => PUBLIC_NPC_STATUSES.includes(work.status))
-    .map((work) => {
-      const ordinal = (workOrdinals.get(work.id) ?? 0) + 1
-      workOrdinals.set(work.id, ordinal)
+  const others: ShowcaseShelfBook[] = allWorks
+    .map((work, index) => ({ work, ordinal: worldWorkOrdinals[index] }))
+    .filter(
+      ({ work }) =>
+        work.platformId === platformId &&
+        PUBLIC_NPC_STATUSES.includes(work.status),
+    )
+    .map(({ work, ordinal }) => {
       return {
         key: shelfKeyOf(
           'npc',
@@ -499,6 +555,13 @@ export function getShowcaseShelfBooks(
         author: work.publishedPenName,
         wordCount: work.wordCount,
         statusLabel: NPC_STATUS_LABEL[work.status],
+        // 旧作品没有 siteMeta 时不补造题材与简介，保持未分类
+        ...(work.siteMeta
+          ? {
+              categoryId: work.siteMeta.categoryId,
+              synopsis: work.siteMeta.synopsis,
+            }
+          : {}),
         isMine: false,
       }
     })
@@ -701,15 +764,15 @@ export function getShowcaseWorks(
   limit = 6,
 ): ShowcaseWorkRow[] {
   const allWorks = collectNpcWorks(source)
-  const platformWorks = allWorks.filter((work) => work.platformId === platformId)
   // 唯一性判定在世界范围完成：跨平台同编号同样视为歧义
   const counts = countIds(allWorks.map((work) => work.id))
-  const ordinals = new Map<string, number>()
+  // 序号同样按世界范围固定，避免同一作品在面板与书架之间换键
+  const ordinals = collectStableOrdinals(allWorks.map((work) => work.id))
 
-  return platformWorks
-    .map((work) => {
-      const ordinal = (ordinals.get(work.id) ?? 0) + 1
-      ordinals.set(work.id, ordinal)
+  return allWorks
+    .map((work, index) => ({ work, ordinal: ordinals[index] }))
+    .filter(({ work }) => work.platformId === platformId)
+    .map(({ work, ordinal }) => {
       return {
         key: shelfKeyOf('npc', work.id, ordinal, (counts.get(work.id) ?? 0) > 1),
         entityType: 'npc' as const,

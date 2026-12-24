@@ -23,6 +23,7 @@ interface SiteSaveState {
       professionType?: string
       stage: string
       dayLaunched?: number
+      publication?: unknown
       wordCount: number
     }>
     platformEcosystem: {
@@ -435,8 +436,8 @@ test('P3-A：四种视口下无横向溢出，页头与返回按钮可见', asyn
 /** 网站榜单渲染顺序（与 siteData.SITE_BOARD_ORDER 一致） */
 const SITE_BOARD_ORDER = ['READING', 'NEW_BOOK', 'MONTHLY_TICKET', 'RECOMMEND'] as const
 
-/** 在书盟开一本新书（此时尚未上架），返回作品 id 与书名 */
-async function createUnpublishedBook(page: Page): Promise<{ id: string; title: string }> {
+/** 构造仍可能进入引擎榜单的书盟旧档，验证公开榜单对历史数据的过滤。 */
+async function createLegacyUnpublishedBook(page: Page): Promise<{ id: string; title: string }> {
   await page.getByRole('button', { name: /开启全新商业连载/ }).click()
   const writerDialog = page.getByRole('dialog').filter({ hasText: '新书立项' })
   await writerDialog.waitFor({ state: 'visible' })
@@ -455,6 +456,15 @@ async function createUnpublishedBook(page: Page): Promise<{ id: string; title: s
       candidate.platformId === 'ZHONGDIAN',
   )
   if (!project) throw new Error('未能创建书盟新书')
+  await page.evaluate(({ key, id }) => {
+    const legacy = JSON.parse(localStorage.getItem(key)!) as SiteSaveState
+    const book = legacy.state.careerProjects.find((entry) => entry.id === id)
+    if (!book) throw new Error('无法构造旧版书盟作品')
+    delete book.publication
+    localStorage.setItem(key, JSON.stringify(legacy))
+  }, { key: SAVE_KEY, id: project.id })
+  await page.reload()
+  await page.getByText('今日行动').waitFor({ state: 'visible', timeout: 15000 })
   return { id: project.id, title: project.title }
 }
 
@@ -465,7 +475,7 @@ test('P3-A：未上架作品已进入引擎榜单时，网站公开榜单仍不�
   await startWriterRun(page)
   await waitForSave(page, (save) => save.state.day === 1)
 
-  const project = await createUnpublishedBook(page)
+  const project = await createLegacyUnpublishedBook(page)
 
   // 跨日生成榜单（开书当天已在上午消耗行动，先补满当日剩余时段）
   for (let i = 0; i < 3; i++) {
@@ -538,7 +548,7 @@ test('P3-A：已上架作品在网站榜单正常显示且作者名为实际笔�
   await startWriterRun(page)
   await waitForSave(page, (save) => save.state.day === 1)
 
-  const project = await createUnpublishedBook(page)
+  const project = await createLegacyUnpublishedBook(page)
 
   // 模拟作品已上架：写入合法的 dayLaunched 与已上架阶段
   await page.evaluate(
@@ -597,7 +607,7 @@ test('P3-A：榜单只剩未公开条目时显示暂无上榜作品空状态', a
   await startWriterRun(page)
   await waitForSave(page, (save) => save.state.day === 1)
 
-  const project = await createUnpublishedBook(page)
+  const project = await createLegacyUnpublishedBook(page)
   for (let i = 0; i < 3; i++) {
     await advanceSlotOrDay(page)
   }

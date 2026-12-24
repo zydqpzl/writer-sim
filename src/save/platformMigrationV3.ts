@@ -13,6 +13,8 @@
  */
 
 import { createSequentialEntityIdAllocator } from '../engine/entityIdAllocator'
+// S3-B1：作品级可选公开元数据的共享校验（迁移只在合法时保留）
+import { copyNpcSiteMeta } from '../data/siteCategories'
 import type {
   Leaderboard,
   NPCCreator,
@@ -390,6 +392,9 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
     if (!duplicated) {
       bookByNpcId.set(npc.id, bookId)
     }
+    // S3-B1：可选的公开作品元数据原样保留；旧记录没有该字段时保持未分类
+    // S4-B：分类 ID 必须属于该作品所属平台，跨平台 ID 不会被迁移保留
+    const siteMeta = copyNpcSiteMeta(npc.siteMeta, npc.platformId)
 
     splits.push({
       author: {
@@ -417,6 +422,8 @@ export function migrateV2ToV3(input: GameSave): MigrationV3Result {
         readerRetention: npc.readerRetention,
         consecutiveDailyUpdates: npc.consecutiveDailyUpdates,
         bookAgeDays: npc.bookAgeDays,
+        // S3-B1：可选的公开作品元数据原样保留；旧记录没有该字段时保持未分类
+        ...(siteMeta ? { siteMeta } : {}),
       },
     })
   }

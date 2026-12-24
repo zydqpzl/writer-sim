@@ -84,6 +84,7 @@ import {
   isPlatformOpen,
 } from '../data/platforms'
 import { generateMarketTrend, tickMarketTrend } from '../data/marketTrends'
+import { supportsDraftPublication } from '../data/publicationRules'
 import {
   computeMemeHypeBoost,
   runPlatformDailyStep,
@@ -137,6 +138,8 @@ import { restoreV2Backup, setCurrentWorldV3 } from '../save/v3Authority'
 import { setCurrentWorld } from '../save/worldLifecycle'
 import {
   abandonWriterProject,
+  addWriterDraft,
+  submitOrPublishWriterDraft,
   applyInspirationToWriterProject,
   applyMemeHomage,
   applyWriterAction,
@@ -2832,6 +2835,15 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         state,
         authorProfile: state.authorProfile,
       })
+      // 启用发表流程的平台都建立 publication；简介留空也保留草稿通道，
+      // 避免落回旧式「写作直接增加公开字数」。
+      if (supportsDraftPublication(platformId)) {
+        project.publication = {
+          synopsis: input?.draft?.synopsis?.trim().slice(0, 300) ?? '',
+          draftWords: 0,
+          draftQuality: 0,
+        }
+      }
       // 如果新书使用了新笔名，同步更新作者档案
       const penName = input?.draft?.penName ?? state.authorProfile.penName
       const nextAuthorProfile =
@@ -2862,6 +2874,24 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     if (authorProfile === state.authorProfile) return
     requestAutoSave(requestIdentity)
     setState({ ...state, authorProfile })
+  }
+
+  const publishActiveWriterDraft = () => {
+    const project = getActiveWriterProject()
+    if (!project) return
+    const next = submitOrPublishWriterDraft(project, state.day)
+    if (next === project) return
+
+    requestAutoSave(requestIdentity)
+    setState({
+      ...state,
+      careerProjects: state.careerProjects.map((entry) => entry.id === project.id ? next : entry),
+    })
+    log(state.day, state.slot, 'info', next.publication?.review
+      ? `《${next.title}》首章已提交审核，预计第 ${next.publication.review.dueDay} 天出结果。`
+      : `《${next.title}》第 ${next.totalChapters} 章已发布。`)
+    if (!project.signed && next.signed) log(state.day, state.slot, 'info', `《${next.title}》已签约。`)
+    if (next.dayLaunched !== project.dayLaunched) log(state.day, state.slot, 'info', `《${next.title}》已上架。`)
   }
 
   const applyWriterStrategy = useCallback(
@@ -2913,12 +2943,14 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       let finalWaterModeActive = state.waterModeActive
       let finalWaterWordsUsedToday = state.waterWordsUsedToday
       if (finalWaterModeActive && action.strategy !== 'META') {
-        finalProject = {
-          ...finalProject,
-          wordCount: finalProject.wordCount + WATER_WORDS_BONUS,
-          dailyWordCount: finalProject.dailyWordCount + WATER_WORDS_BONUS,
-          quality: clamp(finalProject.quality + WATER_WORDS_QUALITY_PENALTY),
-        }
+        finalProject = finalProject.publication
+          ? addWriterDraft(finalProject, WATER_WORDS_BONUS, WATER_WORDS_QUALITY_PENALTY)
+          : {
+              ...finalProject,
+              wordCount: finalProject.wordCount + WATER_WORDS_BONUS,
+              dailyWordCount: finalProject.dailyWordCount + WATER_WORDS_BONUS,
+              quality: clamp(finalProject.quality + WATER_WORDS_QUALITY_PENALTY),
+          }
         finalWaterModeActive = false
         finalWaterWordsUsedToday += 1
         log(
@@ -2932,19 +2964,21 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       // 例行假期加持：下一局爆更收益翻倍
       let finalRoutineLeaveActive = state.routineLeaveActive
       if (actionId === 'writer_burst' && state.routineLeaveActive) {
-        finalProject = {
-          ...finalProject,
-          wordCount: finalProject.wordCount + action.wordCountAdd,
-          dailyWordCount: finalProject.dailyWordCount + action.wordCountAdd,
-          metrics: {
-            ...finalProject.metrics,
-            currentHype: clampTo(
-              finalProject.metrics.currentHype + (action.effects.hypeBoost ?? 0),
-              0,
-              100,
-            ),
-          },
-        }
+        finalProject = finalProject.publication
+          ? addWriterDraft(finalProject, action.wordCountAdd)
+          : {
+              ...finalProject,
+              wordCount: finalProject.wordCount + action.wordCountAdd,
+              dailyWordCount: finalProject.dailyWordCount + action.wordCountAdd,
+              metrics: {
+                ...finalProject.metrics,
+                currentHype: clampTo(
+                  finalProject.metrics.currentHype + (action.effects.hypeBoost ?? 0),
+                  0,
+                  100,
+                ),
+              },
+          }
         finalRoutineLeaveActive = false
         log(state.day, state.slot, 'celebrate', '例行假期加持：爆更收益翻倍！')
       }
@@ -3046,6 +3080,10 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       log(state.day, state.slot, 'loss', '没有进行中的作品，无法存稿。')
       return
     }
+    if (getActiveWriterProject()?.publication) {
+      applyWriterStrategy('writer_steady')
+      return
+    }
     if (state.draftsStoredToday >= DRAFT_STORE_MAX_PER_DAY) {
       log(state.day, state.slot, 'loss', '今日存稿次数已达上限。')
       return
@@ -3075,7 +3113,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       'info',
       `存稿 +1，当前存稿 ${state.storedDrafts + 1} 段。`,
     )
-  }, [state, log, getActiveWriterProject])
+  }, [state, log, getActiveWriterProject, applyWriterStrategy])
 
   /** 使用存稿更新：放出一段存稿 */
   const useDraftUpdate = useCallback(() => {
@@ -3089,7 +3127,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       log(state.day, state.slot, 'loss', '没有可用存稿。')
       return
     }
-    const action = WRITER_ACTION_BY_ID['writer_draft']
+    const action = WRITER_ACTION_BY_ID.writer_draft
     if (!action) return
     const maxE = computeMaxEnergy(state)
     const maxS = computeMaxStress(state)
@@ -3103,7 +3141,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
 
     const result = applyWriterAction(
       project,
-      action,
+      project.publication ? { ...action, phaseRequired: project.phase } : action,
       state.day,
       undefined,
       undefined,
@@ -3139,7 +3177,9 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
   /** 完结当前小说 */
   const completeActiveWriterProject = useCallback(() => {
     const project = getActiveWriterProject()
-    if (!project) return
+    if (!project || (project.publication && (
+      project.publication.firstPublishedDay === undefined || project.publication.draftWords > 0
+    ))) return
 
     // 请求自动保存：完本修改状态和日志
     requestAutoSave(requestIdentity)
@@ -3333,7 +3373,13 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
       requestAutoSave(requestIdentity)
 
       const meme = state.unlockedMemes[memeIndex]
-      const result = applyMemeHomage(project, meme, state.day)
+      const result = project.publication
+        ? {
+            project: addWriterDraft(project, WRITER_ACTION_BY_ID.writer_meme_homage.wordCountAdd),
+            meme: { ...meme, usageCount: meme.usageCount + 1, lastUsedDay: state.day },
+            logs: [`在《${project.title}》的草稿里埋下前作彩蛋【${meme.name}】。`],
+          }
+        : applyMemeHomage(project, meme, state.day)
       const newMemes = state.unlockedMemes.map((m) =>
         m.id === memeId ? result.meme : m,
       )
@@ -3527,6 +3573,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     ) {
       return 'writer_rejection_crisis'
     }
+    if (project.publication && !project.signed) return null
     // 黑粉爆破：读者情绪极差或隐患值高
     if (project.readerMood < -30 || project.stats.bugOrControversy >= 30) {
       return 'writer_blackfan_crisis'
@@ -3674,7 +3721,10 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
             -100,
             100,
           ),
-          wordCount: activeWriterProject.wordCount + (wp.wordCount ?? 0),
+          ...(activeWriterProject.publication
+            ? { publication: { ...activeWriterProject.publication,
+                draftWords: Math.max(0, activeWriterProject.publication.draftWords + (wp.wordCount ?? 0)) } }
+            : { wordCount: activeWriterProject.wordCount + (wp.wordCount ?? 0) }),
           stats: {
             ...activeWriterProject.stats,
             bugOrControversy: clampTo(
@@ -3924,7 +3974,8 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
         (p): p is WriterProject =>
           isWriterProject(p) &&
           p.stage !== 'COMPLETED' &&
-          p.stage !== 'ABANDONED',
+          p.stage !== 'ABANDONED' &&
+          (!p.publication || p.signed),
       )
       const platformStep: PlatformDailyStepResult = runPlatformDailyStep({
         runtime:
@@ -3943,7 +3994,9 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
               }
             : { kind: 'v2', ecosystem: state.platformEcosystem },
         playerProject: activeWriterProject,
-        careerProjects: state.careerProjects,
+        careerProjects: state.careerProjects.filter((project) =>
+          !isWriterProject(project) || !project.publication || project.signed,
+        ),
         unlockedMemes: state.unlockedMemes,
         day: newDay,
       })
@@ -4544,6 +4597,7 @@ export function useGame(initialSetup?: StartSetup, options?: UseGameOptions) {
     // CareerEngine：网络作家
     startWriterProject,
     applyWriterStrategy,
+    publishActiveWriterDraft,
     chooseWritingSpecialty,
     completeActiveWriterProject,
     abandonActiveWriterProject,
