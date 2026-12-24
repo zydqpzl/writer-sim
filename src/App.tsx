@@ -1087,11 +1087,11 @@ export default function App() {
         </div>
       )}
 
-      {/* 主体：P社式固定视口仪表盘 */}
-      <main className="flex-1 overflow-hidden px-4 py-3">
-        <div className="grid h-full grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* 主体：桌面为 P 社式固定视口仪表盘；窄屏改为整页自然滚动，避免面板被压扁后无法操作 */}
+      <main className="flex-1 overflow-y-auto px-4 py-3 lg:overflow-hidden">
+        <div className="grid grid-cols-1 gap-4 lg:h-full lg:grid-cols-12">
           {/* 左侧：个人档案式面板（核心状态 + 当前作品 + 生涯数据） */}
-          <aside className="flex h-full flex-col gap-4 overflow-y-auto pr-1 lg:col-span-3">
+          <aside className="flex flex-col gap-4 pr-1 lg:h-full lg:overflow-y-auto lg:col-span-3">
             <AuthorArchivePanel
               stats={state.stats}
               authorProfile={authorProfile}
@@ -1108,7 +1108,7 @@ export default function App() {
           </aside>
 
           {/* 中间：限时奇遇 + 当前时段核心决策 */}
-          <div className="flex h-full flex-col gap-3 overflow-hidden lg:col-span-6">
+          <div className="flex flex-col gap-3 lg:h-full lg:overflow-hidden lg:col-span-6">
             {availableEncounterChain && (
               <div className="shrink-0">
                 <EncounterBanner
@@ -1148,16 +1148,16 @@ export default function App() {
             </div>
           </div>
 
-          {/* 右侧：网文江湖 + 游戏日志，内部滚动 */}
-          <div className="flex h-full flex-col gap-4 overflow-hidden lg:col-span-3">
-            <div className="flex-[55] min-h-0 overflow-hidden">
+          {/* 右侧：网文江湖 + 游戏日志，内部滚动（桌面分栏；窄屏改为自然高度，避免面板被压到无法操作） */}
+          <div className="flex flex-col gap-4 lg:h-full lg:overflow-hidden lg:col-span-3">
+            <div className="min-h-0 lg:flex-[55] lg:overflow-hidden">
               <PlatformEcosystemPanel
                 source={platformShowcase}
                 activeProject={activeProject}
                 onOpenSite={setActiveSite}
               />
             </div>
-            <div className="flex-[45] min-h-0 overflow-hidden">
+            <div className="min-h-0 lg:flex-[45] lg:overflow-hidden">
               <GameLog logs={logs} />
             </div>
           </div>
