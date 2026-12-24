@@ -468,6 +468,69 @@ test('S5-A：黑猫作者中心开书入口默认黑猫，同时连载限制与�
   await expect(site).toHaveCount(0)
 })
 
+test('S5-B：黑猫 NPC 作品保留真实分类与简介，书库按本站分类收书', async ({ page }) => {
+  await seedWorld(page)
+  await startWriterRun(page)
+  const save = await waitForSave(page, (state) => state.state.day === 1)
+  const heimaoNpcs = save.state.platformEcosystem.npcs.filter(
+    (npc) => npc.platformId === 'HEIMAO' && ['ACTIVE', 'HIATUS'].includes(npc.status),
+  )
+  expect(heimaoNpcs.length).toBeGreaterThan(0)
+
+  // 生成结果里每本黑猫作品都带黑猫合法分类与简介
+  const validCategoryIds = [
+    'hm-xuanhuan',
+    'hm-magic',
+    'hm-wuxia',
+    'hm-urban',
+    'hm-youth',
+    'hm-history',
+    'hm-gaming',
+    'hm-scifi',
+    'hm-detective',
+    'hm-horror',
+  ]
+  expect(
+    heimaoNpcs.every(
+      (npc) =>
+        npc.siteMeta !== undefined &&
+        validCategoryIds.includes(npc.siteMeta.categoryId) &&
+        npc.siteMeta.synopsis.length > 0,
+    ),
+  ).toBe(true)
+
+  const site = await openSite(page, '黑猫文库')
+  for (const categoryId of validCategoryIds) {
+    const expected = heimaoNpcs.filter((npc) => npc.siteMeta!.categoryId === categoryId).length
+    const button = site.locator(`[data-testid="heimao-category"][data-category="${categoryId}"]`)
+    await expect(button).toHaveAttribute('data-count', String(expected))
+    // 分类入口只按本站真实分类收书
+    await button.click()
+    await expect(site.getByTestId('heimao-library').getByTestId('heimao-book-row')).toHaveCount(expected)
+  }
+  // 黑猫分类条不出现松果与南窗分类名
+  for (const name of ['都市人生', '玄幻仙侠', '都市现代', '幻想世界']) {
+    await expect(site.locator('[data-testid="heimao-category"]').filter({ hasText: name })).toHaveCount(0)
+  }
+
+  // 详情展示存档里保存的真实简介，而不是编造内容
+  await site.locator('[data-testid="heimao-category"][data-category="all"]').click()
+  const targetNpc = heimaoNpcs[0]
+  await site.getByRole('searchbox', { name: '搜索书名或作者' }).fill(targetNpc.currentBookTitle)
+  await site.getByRole('button', { name: '搜索', exact: true }).click()
+  await site.getByTestId('site-book-card').first().getByRole('button').first().click()
+  const detail = site.getByTestId('site-work-detail')
+  await expect(detail.getByRole('heading', { name: targetNpc.currentBookTitle })).toBeVisible()
+  await expect(detail.getByText(targetNpc.siteMeta!.synopsis)).toBeVisible()
+  await expect(detail.getByText('作者暂未填写简介。')).toHaveCount(0)
+  // 书库行显示真实分类，不显示「未分类」占位
+  await site.locator('header').getByRole('button', { name: '黑猫首页' }).click()
+  const row = site.getByTestId('heimao-library').getByTestId('heimao-book-row').filter({ hasText: targetNpc.currentBookTitle })
+  await expect(row).toHaveCount(1)
+  await expect(row).not.toContainText('未分类')
+  await page.screenshot({ path: 's5-screenshots/heimao-detail-synopsis-1280x720.png' })
+})
+
 test('S5-A：黑猫站在跨日、刷新与 v3 世界切换后保持一致', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto('/')

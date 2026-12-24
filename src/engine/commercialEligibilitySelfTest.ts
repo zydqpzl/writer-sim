@@ -382,19 +382,26 @@ section('12. v2 / v3 一致性')
   )
   assert(
     // S4-B：南窗也有专属内容池，日结既不新增也不改写其分类与简介
+    // S5-B：黑猫同样接入专属内容池
     v2Daily.updatedNpcs.every((npc) => {
-      if (npc.platformId === 'KUAIYUE' || npc.platformId === 'LVJIANG') return true
+      if (
+        npc.platformId === 'KUAIYUE' ||
+        npc.platformId === 'LVJIANG' ||
+        npc.platformId === 'HEIMAO'
+      ) {
+        return true
+      }
       return npc.siteMeta === undefined
     }) &&
       v2Daily.updatedNpcs
-        .filter((npc) => npc.platformId === 'LVJIANG')
+        .filter((npc) => npc.platformId === 'LVJIANG' || npc.platformId === 'HEIMAO')
         .every((npc) => {
           const before = ecosystemV2.npcs.find((item) => item.id === npc.id)
           return before?.siteMeta === undefined
             ? npc.siteMeta === undefined
             : JSON.stringify(before.siteMeta) === JSON.stringify(npc.siteMeta)
         }),
-    '12a v2 日结不改变非内容池平台与南窗作品的元数据',
+    '12a v2 日结不改变非内容池平台与南窗 / 黑猫作品的元数据',
   )
   assert(
     v3Daily.ecosystem.books.filter((book) => book.platformId === 'KUAIYUE').every((book) => book.siteMeta !== undefined),

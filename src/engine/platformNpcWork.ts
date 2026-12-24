@@ -24,6 +24,11 @@ import {
   LVJIANG_PEN_NAMES,
   selectLvjiangBookTemplate,
 } from '../data/lvjiangContent'
+import {
+  HEIMAO_BOOK_TEMPLATES,
+  HEIMAO_PEN_NAMES,
+  selectHeimaoBookTemplate,
+} from '../data/heimaoContent'
 import type {
   BoardType,
   NPCCreatorStyle,
@@ -122,6 +127,51 @@ export const NPC_STYLES: readonly NPCCreatorStyle[] = [
 ]
 
 /* ============================================================
+ * 平台专属内容池
+ * ============================================================ */
+
+/** 一次抽取得到的作品素材；站点元数据随模板一起产出 */
+interface PlatformTemplatePick {
+  title: string
+  categoryId: string
+  synopsis: string
+}
+
+/**
+ * 内容池登记：笔名池 + 模板池 + 排重选择器。
+ *
+ * 未登记的平台继续沿用 NPC_NAME_POOL 与按风格划分的 NPC_BOOK_TITLES。
+ * 登记项只提供素材，随机语义完全一致：笔名一次取值、模板下标一次取值，
+ * 排重由选择器在一次取值内确定性顺延完成。
+ */
+interface PlatformContentPool {
+  readonly penNames: readonly string[]
+  /** 模板总数：抽取下标用 rng() * 该数量，与直接取池长度等价 */
+  readonly templateCount: number
+  selectTemplate: (startIndex: number, activeTitles: readonly string[]) => PlatformTemplatePick
+}
+
+const PLATFORM_CONTENT_POOLS: Readonly<
+  Partial<Record<NovelPlatformId, PlatformContentPool>>
+> = {
+  KUAIYUE: {
+    penNames: KUAIYUE_PEN_NAMES,
+    templateCount: KUAIYUE_BOOK_TEMPLATES.length,
+    selectTemplate: selectKuaiyueBookTemplate,
+  },
+  LVJIANG: {
+    penNames: LVJIANG_PEN_NAMES,
+    templateCount: LVJIANG_BOOK_TEMPLATES.length,
+    selectTemplate: selectLvjiangBookTemplate,
+  },
+  HEIMAO: {
+    penNames: HEIMAO_PEN_NAMES,
+    templateCount: HEIMAO_BOOK_TEMPLATES.length,
+    selectTemplate: selectHeimaoBookTemplate,
+  },
+}
+
+/* ============================================================
  * 新同行 / 新作品的随机属性
  * ============================================================ */
 
@@ -138,7 +188,7 @@ export interface NpcProfileRoll {
   readerRetention: number
   consecutiveDailyUpdates: number
   bookAgeDays: number
-  /** 可选公开作品元数据；只有配置了内容池的平台（当前为松果）才会产出 */
+  /** 可选公开作品元数据；只有配置了内容池的平台（松果 / 南窗 / 黑猫）才会产出 */
   siteMeta?: NpcBookSiteMeta
 }
 
@@ -153,6 +203,8 @@ export interface NpcProfileRoll {
  * 因此随机数调用次数与顺序不变，其余平台内容池保持原样。
  * S4-B：南窗按同一方式接入专属笔名池与模板池（16 笔名 / 20 模板），
  * 随机调用次数、顺序与 ID 分配均不变；未配置内容池的平台继续沿用原书名池。
+ * S5-B：黑猫文库同样登记专属内容池（16 笔名 / 24 模板），
+ * 三站共用同一份内容池登记表，其余平台行为不变。
  */
 export function rollNpcProfile(
   platformId: NovelPlatformId,
@@ -176,25 +228,13 @@ export function rollNpcProfile(
   )
   const memeValue = clamp(baseMemeValue + platform.algorithmFocus.memeValue * 30, 5, 90)
 
-  const useKuaiyuePool = platformId === 'KUAIYUE'
-  const name = useKuaiyuePool
-    ? randomPick(KUAIYUE_PEN_NAMES, rng)
-    : platformId === 'LVJIANG'
-      ? randomPick(LVJIANG_PEN_NAMES, rng)
-      : randomPick(NPC_NAME_POOL, rng)
+  const pool = PLATFORM_CONTENT_POOLS[platformId]
+  const name = pool ? randomPick(pool.penNames, rng) : randomPick(NPC_NAME_POOL, rng)
   // 一次随机取值：已配置内容池的平台按模板池下标抽取（排重在一次取值内完成），
   // 其余平台沿用按风格划分的书名池
-  const template = useKuaiyuePool
-    ? selectKuaiyueBookTemplate(
-        Math.floor(rng() * KUAIYUE_BOOK_TEMPLATES.length),
-        activeTitles,
-      )
-    : platformId === 'LVJIANG'
-      ? selectLvjiangBookTemplate(
-          Math.floor(rng() * LVJIANG_BOOK_TEMPLATES.length),
-          activeTitles,
-        )
-      : null
+  const template = pool
+    ? pool.selectTemplate(Math.floor(rng() * pool.templateCount), activeTitles)
+    : null
   const title = template ? template.title : randomPick(NPC_BOOK_TITLES[style], rng)
 
   return {

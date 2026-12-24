@@ -182,8 +182,12 @@ const initialized = withSeededRandom(20261215, (random) => ({
 
 const kuaiyueNpcs = initialized.npcs.filter((npc) => npc.platformId === 'KUAIYUE')
 // S4-B：南窗同样接入了专属内容池，因此「其余平台」按「未配置内容池的平台」计算
+// S5-B：黑猫文库也已接入专属内容池，一并排除
 const otherNpcs = initialized.npcs.filter(
-  (npc) => npc.platformId !== 'KUAIYUE' && npc.platformId !== 'LVJIANG',
+  (npc) =>
+    npc.platformId !== 'KUAIYUE' &&
+    npc.platformId !== 'LVJIANG' &&
+    npc.platformId !== 'HEIMAO',
 )
 
 assert(
@@ -197,7 +201,8 @@ assert(
   'B1 新世界初始化的松果作品全部写入真实分类与简介',
 )
 assert(
-  otherNpcs.length === 12 && otherNpcs.every((npc) => npc.siteMeta === undefined),
+  // S5-B：黑猫也有专属内容池，剩余「未配置内容池」的平台为书盟与风行各 4 名
+  otherNpcs.length === 8 && otherNpcs.every((npc) => npc.siteMeta === undefined),
   'B2 未配置内容池的平台维持原有书名池，不写入站点分类元数据',
 )
 assert(
@@ -426,7 +431,12 @@ assert(
 )
 assert(
   ecosystemV3.books
-    .filter((book) => book.platformId !== 'KUAIYUE' && book.platformId !== 'LVJIANG')
+    .filter(
+      (book) =>
+        book.platformId !== 'KUAIYUE' &&
+        book.platformId !== 'LVJIANG' &&
+        book.platformId !== 'HEIMAO',
+    )
     .every((book) => book.siteMeta === undefined),
   'F2 v3 未配置内容池的平台不写站点分类元数据',
 )

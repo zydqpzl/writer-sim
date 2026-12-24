@@ -25,8 +25,8 @@ export const INITIAL_FIRST_NPC_RANDOM_VALUES = [
   0.9947717399336398,
   0.8678729459643364,
 ]
-export const INITIAL_RAW_DIGEST = 'c73ed093'
-export const INITIAL_SEMANTIC_DIGEST = '431ff8a3'
+export const INITIAL_RAW_DIGEST = '12927ffd'
+export const INITIAL_SEMANTIC_DIGEST = '3e30b0f4'
 
 /** A1/A2：五平台生成顺序、全部身份与经营字段的 v2 原始结构基线。 */
 export const INITIAL_NPCS: NPCCreator[] = [
@@ -46,10 +46,10 @@ export const INITIAL_NPCS: NPCCreator[] = [
   { id: 'npc_14', name: '温言', style: 'DRAMA_QUEEN', currentBookTitle: '我们毕业后的七年', platformId: 'LVJIANG', hype: 23.90844075381756, wordCount: 130942, quality: 80.95110487006605, commerciality: 35.82238422660157, memeValue: 24.807932515628636, readerRetention: 0.10105105261318387, status: 'ACTIVE', consecutiveDailyUpdates: 17, bookAgeDays: 58, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'lv-urban', synopsis: '七年后的同学会，谁都没活成年少时说的样子。' } },
   { id: 'npc_15', name: '半山栖', style: 'DRAMA_QUEEN', currentBookTitle: '江南旧宅', platformId: 'LVJIANG', hype: 18.980333361774683, wordCount: 76440, quality: 77.5231243930757, commerciality: 51.32211734727025, memeValue: 17.499389624223113, readerRetention: 0.20797747229225932, status: 'ACTIVE', consecutiveDailyUpdates: 20, bookAgeDays: 35, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'lv-ancient', synopsis: '老宅要卖，族谱里却多出一个谁也没听过的人。' } },
   { id: 'npc_16', name: '段小满', style: 'TURTLE', currentBookTitle: '汴京女掌柜', platformId: 'LVJIANG', hype: 42.77880521863699, wordCount: 162920, quality: 70.50246240384877, commerciality: 48.0632391567342, memeValue: 52.43706095172092, readerRetention: 0.2071899026632309, status: 'ACTIVE', consecutiveDailyUpdates: 12, bookAgeDays: 48, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'lv-ancient', synopsis: '一间茶楼、三本账，撑起她在汴京的全部体面。' } },
-  { id: 'npc_17', name: '水文宗师', style: 'QUALITY_MONSTER', currentBookTitle: '赛博朋克育儿经', platformId: 'HEIMAO', hype: 52.61232475712895, wordCount: 89602, quality: 77.77040981128812, commerciality: 34.15678039146587, memeValue: 30.233484165742993, readerRetention: 0.27290131282061336, status: 'ACTIVE', consecutiveDailyUpdates: 11, bookAgeDays: 8, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_18', name: '伏笔之神', style: 'DRAMA_QUEEN', currentBookTitle: '对线三界：作者不服来战', platformId: 'HEIMAO', hype: 32.35883109234273, wordCount: 50840, quality: 49.90348495915532, commerciality: 48.258601075038314, memeValue: 25.470489097293466, readerRetention: 0.30856365968938915, status: 'ACTIVE', consecutiveDailyUpdates: 20, bookAgeDays: 50, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_19', name: '断章狗', style: 'TURTLE', currentBookTitle: '切书证道', platformId: 'HEIMAO', hype: 27.52742732837796, wordCount: 49455, quality: 51.04748387262225, commerciality: 49.66138087166473, memeValue: 47.43241743091494, readerRetention: 0.11795092595275491, status: 'ACTIVE', consecutiveDailyUpdates: 0, bookAgeDays: 30, relationship: 0, hasMetPlayer: false },
-  { id: 'npc_20', name: '一夜封神', style: 'SPEED_RUN', currentBookTitle: '我在修仙界送外卖', platformId: 'HEIMAO', hype: 51.43118190541863, wordCount: 41235, quality: 65.16771585121751, commerciality: 45.260235217399895, memeValue: 49.30289066070691, readerRetention: 0.05023618813138456, status: 'ACTIVE', consecutiveDailyUpdates: 17, bookAgeDays: 49, relationship: 0, hasMetPlayer: false },
+  { id: 'npc_17', name: '炉边讲故事', style: 'QUALITY_MONSTER', currentBookTitle: '黑塔下的雇佣兵', platformId: 'HEIMAO', hype: 52.61232475712895, wordCount: 89602, quality: 77.77040981128812, commerciality: 34.15678039146587, memeValue: 30.233484165742993, readerRetention: 0.27290131282061336, status: 'ACTIVE', consecutiveDailyUpdates: 11, bookAgeDays: 8, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'hm-magic', synopsis: '塔里雇人送死，塔外雇人收尸，他两边都接活。' } },
+  { id: 'npc_18', name: '灰雾旅人', style: 'DRAMA_QUEEN', currentBookTitle: '北境守城第九日', platformId: 'HEIMAO', hype: 32.35883109234273, wordCount: 50840, quality: 49.90348495915532, commerciality: 48.258601075038314, memeValue: 25.470489097293466, readerRetention: 0.30856365968938915, status: 'ACTIVE', consecutiveDailyUpdates: 20, bookAgeDays: 50, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'hm-history', synopsis: '粮尽援绝的第九天，城头上还站着三十七个人。' } },
+  { id: 'npc_19', name: '五更天', style: 'TURTLE', currentBookTitle: '楼道里的第四条脚步声', platformId: 'HEIMAO', hype: 27.52742732837796, wordCount: 49455, quality: 51.04748387262225, commerciality: 49.66138087166473, memeValue: 47.43241743091494, readerRetention: 0.11795092595275491, status: 'ACTIVE', consecutiveDailyUpdates: 0, bookAgeDays: 30, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'hm-horror', synopsis: '三个人上楼，四步一拍，谁都没敢先开口。' } },
+  { id: 'npc_20', name: '灯下抄书', style: 'SPEED_RUN', currentBookTitle: '夏天结束前写完的信', platformId: 'HEIMAO', hype: 51.43118190541863, wordCount: 41235, quality: 65.16771585121751, commerciality: 45.260235217399895, memeValue: 49.30289066070691, readerRetention: 0.05023618813138456, status: 'ACTIVE', consecutiveDailyUpdates: 17, bookAgeDays: 49, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'hm-youth', synopsis: '信写了三年，寄出去时她已经改了两次称呼。' } },
 ]
 
 export interface LongSimulationGolden {
@@ -109,10 +109,10 @@ export interface LongSimulationGolden {
 
 export const NO_PLAYER_DAILY = {
   seed: 3101,
-  rawDigest: '1834b221',
-  semanticDigest: 'ead278d6',
-  leaderboardDigest: '486504d6',
-  npcDigest: '3cdd5c52',
+  rawDigest: '8b58c98d',
+  semanticDigest: '3cf80b43',
+  leaderboardDigest: '1e7f0edc',
+  npcDigest: '59fef448',
   calls: 107,
   next: [0.1209192422684282, 0.06000688928179443, 0.5521885065827519, 0.5297409654594958],
   firstNpc: { id: 'npc_1', name: '一夜封神', style: 'QUALITY_MONSTER', currentBookTitle: '旧日支配者的退休生活', platformId: 'ZHONGDIAN', hype: 29.617408128231766, wordCount: 116606, quality: 76.47023515310138, commerciality: 44.57227352634072, memeValue: 22.893336680019274, readerRetention: 0.25629192338325085, status: 'ACTIVE', consecutiveDailyUpdates: 30, bookAgeDays: 53, relationship: 0, hasMetPlayer: false },
@@ -121,22 +121,22 @@ export const NO_PLAYER_DAILY = {
 
 export const PLAYER_DAILY = {
   seed: 3102,
-  rawDigest: '512ec871',
-  semanticDigest: 'bcc27938',
-  leaderboardDigest: 'da45f591',
-  npcDigest: '54b4dfa8',
+  rawDigest: 'f0608f6f',
+  semanticDigest: '8755a2e1',
+  leaderboardDigest: 'c505b915',
+  npcDigest: '549c25c2',
   calls: 115,
   next: [0.7942332441452891, 0.28298201924189925, 0.294590248959139, 0.24975983100011945],
   firstNpc: { id: 'npc_1', name: '一夜封神', style: 'QUALITY_MONSTER', currentBookTitle: '旧日支配者的退休生活', platformId: 'ZHONGDIAN', hype: 29.267905899845065, wordCount: 114859, quality: 74.5722429419402, commerciality: 44.5102157528745, memeValue: 24.22310258820653, readerRetention: 0.25613401128910485, status: 'ACTIVE', consecutiveDailyUpdates: 30, bookAgeDays: 53, relationship: 5, hasMetPlayer: true },
   interactions: [{id:'interaction_1',day:2,platformId:'ZHONGDIAN',npcId:'npc_3',npcName:'反套路先锋',type:'PRAISE',text:'【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”',effect:{hype:4,retention:0.01,relationshipDelta:5}},{id:'interaction_2',day:2,platformId:'ZHONGDIAN',npcId:'npc_1',npcName:'一夜封神',type:'PRAISE',text:'【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”',effect:{hype:4,retention:0.01,relationshipDelta:5}}],
-  rumors: [{id:'rumor_1',day:2,platformId:'HEIMAO',text:'【黑猫文库】NPC 作者「断章狗」的新书《切书证道》数据不佳，已经太监切书。',involvesPlayer:false},{id:'rumor_2',day:2,platformId:'ZHONGDIAN',text:'【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”',involvesPlayer:false},{id:'rumor_3',day:2,platformId:'ZHONGDIAN',text:'【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”',involvesPlayer:false}],
+  rumors: [{id:'rumor_1',day:2,platformId:'HEIMAO',text:'【黑猫文库】NPC 作者「五更天」的新书《楼道里的第四条脚步声》数据不佳，已经太监切书。',involvesPlayer:false},{id:'rumor_2',day:2,platformId:'ZHONGDIAN',text:'【书盟中文网】作者「反套路先锋」在评论区公开 praise：“这章写法很特别，继续保持。”',involvesPlayer:false},{id:'rumor_3',day:2,platformId:'ZHONGDIAN',text:'【书盟中文网】作者「一夜封神」在评论区公开 praise：“这新人有点东西，老手看了都点头。”',involvesPlayer:false}],
 }
 
 export const MULTI_PLATFORM_RESPAWN = {
   seed: 3104,
   calls: 129,
   next: [0.9710286292247474, 0.8374256622046232, 0.23659757967106998, 0.507530398434028],
-  rawDigest: '5a29e6e6',
+  rawDigest: 'bc6516c4',
   added: [
     { id: 'npc_21', name: '键盘侠之王', style: 'SPEED_RUN', currentBookTitle: '我在修仙界送外卖', platformId: 'ZHONGDIAN', hype: 45.26664724492934, wordCount: 114684, quality: 46.50447329704184, commerciality: 68.21371980803087, memeValue: 59.659288845257834, readerRetention: 0.25620449597015976, status: 'ACTIVE', consecutiveDailyUpdates: 29, bookAgeDays: 10, relationship: 0, hasMetPlayer: false },
     { id: 'npc_22', name: '顾南舟', style: 'SPEED_RUN', currentBookTitle: '离婚那天她升了职', platformId: 'KUAIYUE', hype: 49.498243963685816, wordCount: 138150, quality: 69.7161144670099, commerciality: 57.83342113823164, memeValue: 42.50797549961135, readerRetention: 0.08801132990512997, status: 'ACTIVE', consecutiveDailyUpdates: 17, bookAgeDays: 13, relationship: 0, hasMetPlayer: false, siteMeta: { categoryId: 'modern-emotion', synopsis: '一场体面的分手，两个成年人各自把生活重新拼好。' } },
@@ -147,7 +147,7 @@ export const SAME_PLATFORM_RESPAWN = {
   seed: 3105,
   calls: 142,
   next: [0.4503999224398285, 0.35244283825159073, 0.06635951739735901, 0.6810510067734867],
-  rawDigest: 'dc16b1d5',
+  rawDigest: 'f7836d53',
   added: [
     { id: 'npc_21', name: '龙空战神', style: 'TURTLE', currentBookTitle: '第三本了一定完本', platformId: 'ZHONGDIAN', hype: 11.549340874291957, wordCount: 14921, quality: 71.1853915671818, commerciality: 69.87050767033361, memeValue: 37.76918269600719, readerRetention: 0.13973215490113944, status: 'ACTIVE', consecutiveDailyUpdates: 0, bookAgeDays: 44, relationship: 0, hasMetPlayer: false },
     { id: 'npc_22', name: '咸鱼写手', style: 'TURTLE', currentBookTitle: '开局惊艳然后消失', platformId: 'ZHONGDIAN', hype: 24.873040401758626, wordCount: 137832, quality: 63.08443914260715, commerciality: 59.33550233754795, memeValue: 63.80490038730204, readerRetention: 0.22246440608985724, status: 'ACTIVE', consecutiveDailyUpdates: 22, bookAgeDays: 52, relationship: 0, hasMetPlayer: false },
@@ -219,8 +219,8 @@ export const ALL_LEADERBOARD_TUPLES: Array<{
   { platformId: 'LVJIANG', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [["npc","npc_13",1,65.799879395077,"第七个目击者","周与行"],["npc","npc_16",2,64.61595873967744,"汴京女掌柜","段小满"],["npc","npc_15",3,53.65453831702471,"江南旧宅","半山栖"],["npc","npc_14",4,52.138841204484926,"我们毕业后的七年","温言"]] },
   { platformId: 'LVJIANG', boardType: 'RECOMMEND', updatedDay: 2, entries: [["npc","npc_13",1,78.13602265608498,"第七个目击者","周与行"],["npc","npc_16",2,76.42842265483924,"汴京女掌柜","段小满"],["npc","npc_14",3,60.22286244840362,"我们毕业后的七年","温言"],["npc","npc_15",4,59.09974081963301,"江南旧宅","半山栖"]] },
   { platformId: 'LVJIANG', boardType: 'READING', updatedDay: 2, entries: [["npc","npc_16",1,59.58676263314821,"汴京女掌柜","段小满"],["npc","npc_13",2,55.634225030526,"第七个目击者","周与行"],["npc","npc_14",3,50.71563909995757,"我们毕业后的七年","温言"],["npc","npc_15",4,46.86423942533433,"江南旧宅","半山栖"]] },
-  { platformId: 'HEIMAO', boardType: 'NEW_BOOK', updatedDay: 2, entries: [["npc","npc_17",1,54.61052174643614,"赛博朋克育儿经","水文宗师"],["npc","npc_19",2,24.852923074061984,"切书证道","断章狗"],["npc","npc_20",3,18.590960778985174,"我在修仙界送外卖","一夜封神"],["npc","npc_18",4,13.759870179500432,"对线三界：作者不服来战","伏笔之神"]] },
-  { platformId: 'HEIMAO', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [["npc","npc_17",1,68.52819298948162,"赛博朋克育儿经","水文宗师"],["npc","npc_20",2,58.579316788539295,"我在修仙界送外卖","一夜封神"],["npc","npc_18",3,52.808780319243674,"对线三界：作者不服来战","伏笔之神"],["npc","npc_19",4,49.023883186234166,"切书证道","断章狗"]] },
-  { platformId: 'HEIMAO', boardType: 'RECOMMEND', updatedDay: 2, entries: [["npc","npc_20",1,75.48249443890528,"我在修仙界送外卖","一夜封神"],["npc","npc_17",2,70.49019338809886,"赛博朋克育儿经","水文宗师"],["npc","npc_19",3,63.72460580863991,"切书证道","断章狗"],["npc","npc_18",4,55.21205196613447,"对线三界：作者不服来战","伏笔之神"]] },
-  { platformId: 'HEIMAO', boardType: 'READING', updatedDay: 2, entries: [["npc","npc_17",1,59.40418047665708,"赛博朋克育儿经","水文宗师"],["npc","npc_20",2,57.39456926328391,"我在修仙界送外卖","一夜封神"],["npc","npc_19",3,45.29494614812397,"切书证道","断章狗"],["npc","npc_18",4,41.4830339316681,"对线三界：作者不服来战","伏笔之神"]] },
+  { platformId: 'HEIMAO', boardType: 'NEW_BOOK', updatedDay: 2, entries: [["npc","npc_17",1,54.61052174643614,"黑塔下的雇佣兵","炉边讲故事"],["npc","npc_19",2,24.852923074061984,"楼道里的第四条脚步声","五更天"],["npc","npc_20",3,18.590960778985174,"夏天结束前写完的信","灯下抄书"],["npc","npc_18",4,13.759870179500432,"北境守城第九日","灰雾旅人"]] },
+  { platformId: 'HEIMAO', boardType: 'MONTHLY_TICKET', updatedDay: 2, entries: [["npc","npc_17",1,68.52819298948162,"黑塔下的雇佣兵","炉边讲故事"],["npc","npc_20",2,58.579316788539295,"夏天结束前写完的信","灯下抄书"],["npc","npc_18",3,52.808780319243674,"北境守城第九日","灰雾旅人"],["npc","npc_19",4,49.023883186234166,"楼道里的第四条脚步声","五更天"]] },
+  { platformId: 'HEIMAO', boardType: 'RECOMMEND', updatedDay: 2, entries: [["npc","npc_20",1,75.48249443890528,"夏天结束前写完的信","灯下抄书"],["npc","npc_17",2,70.49019338809886,"黑塔下的雇佣兵","炉边讲故事"],["npc","npc_19",3,63.72460580863991,"楼道里的第四条脚步声","五更天"],["npc","npc_18",4,55.21205196613447,"北境守城第九日","灰雾旅人"]] },
+  { platformId: 'HEIMAO', boardType: 'READING', updatedDay: 2, entries: [["npc","npc_17",1,59.40418047665708,"黑塔下的雇佣兵","炉边讲故事"],["npc","npc_20",2,57.39456926328391,"夏天结束前写完的信","灯下抄书"],["npc","npc_19",3,45.29494614812397,"楼道里的第四条脚步声","五更天"],["npc","npc_18",4,41.4830339316681,"北境守城第九日","灰雾旅人"]] },
 ]

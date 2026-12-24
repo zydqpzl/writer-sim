@@ -224,7 +224,12 @@ assert(
 )
 assert(
   initialized.npcs
-    .filter((npc) => npc.platformId !== 'LVJIANG' && npc.platformId !== 'KUAIYUE')
+    .filter(
+      (npc) =>
+        npc.platformId !== 'LVJIANG' &&
+        npc.platformId !== 'KUAIYUE' &&
+        npc.platformId !== 'HEIMAO',
+    )
     .every((npc) => npc.siteMeta === undefined),
   'B4 未配置内容池的平台仍不写站点元数据',
 )
@@ -379,7 +384,12 @@ section('D. v2 → v3 迁移与 v3 原生生成')
   )
   assert(
     ecosystem.books
-      .filter((book) => book.platformId !== 'LVJIANG' && book.platformId !== 'KUAIYUE')
+      .filter(
+        (book) =>
+          book.platformId !== 'LVJIANG' &&
+          book.platformId !== 'KUAIYUE' &&
+          book.platformId !== 'HEIMAO',
+      )
       .every((book) => book.siteMeta === undefined),
     'D7 v3 其余平台不写站点分类元数据',
   )
