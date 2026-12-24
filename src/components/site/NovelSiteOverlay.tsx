@@ -159,7 +159,12 @@ export default function NovelSiteOverlay({
               ) : <p className="text-sm text-slate-600">未找到相关作品。</p>}
             </section>
           ) : config.home === 'editorial' ? (
-            <ZhongdianHomePage books={books} leaderboards={siteBoards} onOpenBook={setSelectedKey} />
+            <ZhongdianHomePage
+              books={books}
+              catalog={searchable}
+              leaderboards={siteBoards}
+              onOpenBook={setSelectedKey}
+            />
           ) : config.home === 'recommend' ? (
             <KuaiyueHomePage
               books={searchable}

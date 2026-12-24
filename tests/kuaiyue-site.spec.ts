@@ -254,11 +254,14 @@ test('S3-A：松果首页与书盟首页的栏目、布局与视觉明显不同'
   const zhongdian = page.getByTestId('novel-site')
   await expect(zhongdian.getByRole('heading', { name: '编辑推荐' })).toBeVisible()
   await expect(zhongdian.getByRole('heading', { name: '排行榜' })).toBeVisible()
-  await expect(zhongdian.getByRole('heading', { name: '全部公开作品' })).toHaveCount(0)
+  // S6-A：书盟补齐真实公开书库入口（书盟自己的紧凑书目，不与松果的分类书库混用）
+  await expect(zhongdian.getByRole('heading', { name: '全部公开作品' })).toBeVisible()
+  await expect(zhongdian.getByTestId('zhongdian-catalog')).toBeVisible()
+  await expect(zhongdian.getByTestId('kuaiyue-catalog')).toHaveCount(0)
   await expect(zhongdian.getByRole('heading', { name: '热门推荐' })).toHaveCount(0)
   await expect(zhongdian.getByRole('heading', { name: '分类书库' })).toHaveCount(0)
-  // 作者中心首轮只在松果激活
-  await expect(zhongdian.getByRole('button', { name: '作者中心' })).toHaveCount(0)
+  // S6-A：书盟作者中心已启用（原断言「首轮只在松果激活」已过时）
+  await expect(zhongdian.getByRole('button', { name: '作者中心' })).toBeVisible()
 })
 
 test('S3-A：公开书库包含已公开但未签约的连载，且该连载不进入榜单与推荐', async ({ page }) => {

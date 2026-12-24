@@ -74,12 +74,13 @@ const ZHONGDIAN_SITE: SiteConfig = {
   nav: [
     { id: 'site-recommendations', label: '编辑推荐' },
     { id: 'site-rankings', label: '排行榜' },
+    { id: 'site-catalog', label: '全部作品' },
   ],
   home: 'editorial',
   boardOrder: SITE_BOARD_ORDER,
   coverTones: ZHONGDIAN_COVER_TONES,
-  // 作者中心首轮只在松果激活
-  authorCenter: false,
+  // S6-A：书盟启用作者中心，复用同一套 SiteAuthorCenter
+  authorCenter: true,
 }
 
 /** 松果小说：S3-A 正式推荐流首页，明亮暖橙品牌与独立封面配色 */
