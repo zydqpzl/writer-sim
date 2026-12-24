@@ -109,6 +109,15 @@ export default function PlatformEcosystemPanel({
       </header>
 
       <div className="flex-1 overflow-y-auto pr-1">
+        {/* S6-B：口径说明——本面板是玩家视角的行业观察，不是读者能访问的公开榜单 */}
+        <p
+          data-testid="ecosystem-scope-note"
+          className="mb-2 rounded-lg bg-amber-50/70 px-2.5 py-2 text-[10px] leading-relaxed text-amber-800"
+        >
+          行业观察视角：以下为引擎原始生态与站内榜单（含停更、太监作品与内部指标），
+          不是读者访问的公开排行榜；读者可见的公开榜单请进入各站首页查看。
+        </p>
+
         {/* 平台信息 */}
         <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
           <p className="mb-1 font-medium text-slate-700">{selectedPlatform.name}</p>
