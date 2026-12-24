@@ -135,6 +135,15 @@ export const LVJIANG_COVER_TONES: readonly CoverTone[] = [
   { base: '#565064', accent: 'rgba(228, 222, 232, 0.24)' },
 ]
 
+/** 黑猫文库：深灰 / 蓝灰 / 低饱和暗红 / 纸灰，早期文学站与论坛的旧印刷气质 */
+export const HEIMAO_COVER_TONES: readonly CoverTone[] = [
+  { base: '#3a3d42', accent: 'rgba(214, 210, 200, 0.20)' },
+  { base: '#41474f', accent: 'rgba(200, 206, 212, 0.18)' },
+  { base: '#5a3a3a', accent: 'rgba(222, 208, 200, 0.18)' },
+  { base: '#4c4a44', accent: 'rgba(216, 210, 196, 0.18)' },
+  { base: '#2f3236', accent: 'rgba(196, 200, 204, 0.20)' },
+]
+
 export interface CoverStyle {
   backgroundColor: string
   backgroundImage: string

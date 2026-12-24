@@ -58,12 +58,41 @@ export const LVJIANG_SITE_CATEGORIES: readonly SiteCategoryDef[] = [
   { id: 'lv-fantasy', name: '幻想世界', genres: ['XUANHUAN', 'SCI_FI'] },
 ]
 
+/**
+ * 黑猫文库十类题材入口（S5-A）。
+ *
+ * 行业设定里黑猫长期保留十二类及其历史顺序，本轮只实装前十类：
+ * - 「中短篇小说」属于作品形式维度，不是题材；
+ * - 「散文杂谈」可能涉及非小说与社区内容。
+ * 两者状态为暂缓，不建立无功能的交互入口，因此这里不产生分类 ID。
+ *
+ * 题材映射口径：
+ * - 「玄幻异能」与「奇幻魔法」都覆盖引擎的 XUANHUAN，「都市社会」与「青春言情」
+ *   都覆盖 URBAN，「侦探推理」与「恐怖惊悚」都覆盖 SUSPENSE：三类存在多个对应
+ *   分类，玩家作品保持未分类（由分组逻辑的歧义判定落到「全部作品」），不擅自选择；
+ * - HISTORY / GAME / SCI_FI 各自只对应一个分类，可可靠映射；
+ * - 武侠仙侠当前没有对应引擎题材，只承接 NPC 作品自身保存的分类 ID。
+ */
+export const HEIMAO_SITE_CATEGORIES: readonly SiteCategoryDef[] = [
+  { id: 'hm-xuanhuan', name: '玄幻异能', genres: ['XUANHUAN'] },
+  { id: 'hm-magic', name: '奇幻魔法', genres: ['XUANHUAN'] },
+  { id: 'hm-wuxia', name: '武侠仙侠', genres: [] },
+  { id: 'hm-urban', name: '都市社会', genres: ['URBAN'] },
+  { id: 'hm-youth', name: '青春言情', genres: ['URBAN'] },
+  { id: 'hm-history', name: '历史军事', genres: ['HISTORY'] },
+  { id: 'hm-gaming', name: '游戏竞技', genres: ['GAME'] },
+  { id: 'hm-scifi', name: '科幻未来', genres: ['SCI_FI'] },
+  { id: 'hm-detective', name: '侦探推理', genres: ['SUSPENSE'] },
+  { id: 'hm-horror', name: '恐怖惊悚', genres: ['SUSPENSE'] },
+]
+
 /** 已登记的站点分类表：按平台隔离，分类 ID 不跨平台共用 */
 export const SITE_CATEGORIES: Readonly<
   Partial<Record<NovelPlatformId, readonly SiteCategoryDef[]>>
 > = {
   KUAIYUE: KUAIYUE_SITE_CATEGORIES,
   LVJIANG: LVJIANG_SITE_CATEGORIES,
+  HEIMAO: HEIMAO_SITE_CATEGORIES,
 }
 
 const CATEGORY_INDEX = new Map<string, Map<string, SiteCategoryDef>>(

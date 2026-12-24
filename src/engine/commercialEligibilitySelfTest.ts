@@ -270,6 +270,54 @@ section('9. 历史松果作品')
     day.project.stats.totalRevenue > pureLegacy.stats.totalRevenue,
     '9c 历史作品继续按原机制产生收益',
   )
+  // S5-A：文案按商业模式区分。松果历史作品没有 publication，但收益仍是广告分成，
+  // 不能被描述成「不涉及广告分成」。
+  assert(status.label === '按原广告机制', '9d 松果历史作品的标签说明沿用原广告机制')
+  assert(
+    status.detail.includes('广告分成') && !status.detail.includes('不涉及广告分成'),
+    '9e 松果历史作品如实说明仍按广告分成结算',
+  )
+  assert(
+    status.detail.includes('收益') && status.detail.includes('站内推荐'),
+    '9f 收益资格与推荐候选分开表述，不混为一谈',
+  )
+}
+
+{
+  // 订阅 / IP 向平台的历史作品（无 publication）沿用各自原收益门槛
+  const legacy = makePlayerProject({
+    platformId: 'ZHONGDIAN',
+    stage: 'SERIALIZING',
+    signed: true,
+    dayLaunched: 3,
+  })
+  const pureLegacy = { ...legacy, publication: undefined }
+  const status = evaluateCommercialDistribution(pureLegacy)
+  assert(status.code === 'LEGACY_MECHANISM' && status.label === '按签约与上架', '9g 书盟历史作品仍用签约与上架口径')
+  assert(
+    status.detail.includes('不采用广告分成') && status.detail.includes('原收益门槛'),
+    '9h 订阅向历史作品说明原收益门槛，且与广告分成无关',
+  )
+  assert(status.eligible, '9i 已上架的书盟历史作品仍具备对外候选资格')
+}
+
+{
+  // 启用草稿发表的其他平台（南窗 / 黑猫）：收益看签约与上架，不能借用广告话术
+  const lvjiang = makePlayerProject({
+    platformId: 'LVJIANG',
+    stage: 'SIGNED',
+    signed: false,
+    dayLaunched: undefined,
+    publication: { synopsis: '简介。', draftWords: 0, draftQuality: 0 },
+  })
+  const status = evaluateCommercialDistribution(lvjiang)
+  assert(
+    status.code === 'LEGACY_MECHANISM' &&
+      status.detail.includes('收益按签约与上架状态结算') &&
+      status.detail.includes('不采用广告分成') &&
+      !status.detail.includes('广告分发'),
+    '9j 订阅向新流程作品的说明既不提广告分成，也不混淆收益与推荐',
+  )
 }
 
 /* ============================================================

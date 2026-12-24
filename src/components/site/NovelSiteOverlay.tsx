@@ -3,6 +3,7 @@ import { useState } from 'react'
 // P3-B1-B3b：数据来源为只读展示适配层，同时支持 v2 与 v3 生态。
 // S2-B：站点注册表驱动，按实际 platformId 取数；未登记的平台不渲染站点。
 // S3-A：松果正式推荐流首页 + 站内作者中心；书盟首页保持原样。
+// S4-A：南窗文学城文学社区首页；S5-A：黑猫文库书库档案首页。
 // 全屏覆盖层，层级低于游戏内必须优先处理的弹窗（z-50），
 // 不卸载 useGame、不初始化任何游戏状态、不写入存档。
 import { PLATFORMS } from '../../data/platforms'
@@ -17,6 +18,7 @@ import SiteHeader from './SiteHeader'
 import ZhongdianHomePage from './ZhongdianHomePage'
 import KuaiyueHomePage from './KuaiyueHomePage'
 import LvjiangHomePage from './LvjiangHomePage'
+import HeimaoHomePage from './HeimaoHomePage'
 import SiteWorkDetail from './SiteWorkDetail'
 import SiteAuthorCenter from './SiteAuthorCenter'
 import BookCard from './BookCard'
@@ -53,7 +55,7 @@ export default function NovelSiteOverlay({
   const [query, setQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string>()
   const [view, setView] = useState<'home' | 'author'>('home')
-  // 未登记的站点（南窗 / 黑猫 / 风行等）不渲染任何内容
+  // 未登记的站点（风行等）不渲染任何内容
   const config = getSiteConfig(platformId)
   if (!config) return null
 
@@ -168,12 +170,22 @@ export default function NovelSiteOverlay({
               coverTones={config.coverTones}
               onOpenBook={setSelectedKey}
             />
-          ) : (
+          ) : config.home === 'literary' ? (
             <LvjiangHomePage
               platformId={platformId}
               books={searchable}
               categories={groupSiteCategories(searchable, projects, platformId)}
               featured={getSiteRankItems(boardOf('RECOMMEND'), searchable)}
+              newBooks={getSiteRankItems(boardOf('NEW_BOOK'), searchable)}
+              reading={getSiteRankItems(boardOf('READING'), searchable)}
+              coverTones={config.coverTones}
+              onOpenBook={setSelectedKey}
+            />
+          ) : (
+            <HeimaoHomePage
+              platformId={platformId}
+              books={searchable}
+              categories={groupSiteCategories(searchable, projects, platformId)}
               newBooks={getSiteRankItems(boardOf('NEW_BOOK'), searchable)}
               reading={getSiteRankItems(boardOf('READING'), searchable)}
               coverTones={config.coverTones}

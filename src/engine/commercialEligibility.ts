@@ -69,17 +69,43 @@ function hasFreeAdEligibility(project: WriterProject): boolean {
   return project.totalChapters > 0
 }
 
+/**
+ * 原机制作品（未走免费广告新口径）的展示文案。
+ *
+ * S5-A 修正：这里不能一律说「不涉及广告分成」。
+ * - 免费广告平台（松果）的历史作品没有 publication 字段，但它们仍然沿用
+ *   原免费广告收益模型：签约即按真实曝光结算广告收益；
+ * - 其他平台的历史作品沿用各自的原收益门槛，与广告分成无关；
+ * - 两种情况都不把「推荐 / 榜单候选」与「收益资格」混成一句话：
+ *   收益看签约（及原本的上架门槛），对外候选看是否已上架。
+ */
+function legacyMechanismStatus(project: WriterProject): CommercialDistributionStatus {
+  const eligible = hasLegacyCommercialDistribution(project)
+  if (supportsFreeAdDistribution(project.platformId)) {
+    return {
+      code: 'LEGACY_MECHANISM',
+      eligible,
+      label: '按原广告机制',
+      detail:
+        '历史作品没有草稿发表流程：签约后按真实曝光与广告分成结算收益，是否上架只决定能不能进入站内推荐与榜单候选。',
+    }
+  }
+  return {
+    code: 'LEGACY_MECHANISM',
+    eligible,
+    label: '按签约与上架',
+    detail: project.publication
+      ? '本站不采用广告分成：收益按签约与上架状态结算，站内推荐与榜单候选同样看是否已上架。'
+      : '本站不采用广告分成：历史作品按原收益门槛结算，签约即可参与收益；站内推荐与榜单候选看是否已上架。',
+  }
+}
+
 /** 免费广告作品的资格明细；非新口径作品返回 LEGACY_MECHANISM */
 export function evaluateCommercialDistribution(
   project: WriterProject,
 ): CommercialDistributionStatus {
   if (!usesFreeAdDistribution(project)) {
-    return {
-      code: 'LEGACY_MECHANISM',
-      eligible: hasLegacyCommercialDistribution(project),
-      label: '按签约与上架',
-      detail: '本站按签约与上架状态参与站内推荐与收益结算，不涉及广告分成。',
-    }
+    return legacyMechanismStatus(project)
   }
   const publication = project.publication
   if (project.stage === 'ABANDONED') {

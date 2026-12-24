@@ -16,7 +16,9 @@ export interface PublicationRule {
  * 松果沿用书盟的「次日审核通过」，仅为第一版开发与试玩配置，不代表最终行业设计。
  * S4-A：南窗文学城接入同一套「草稿 → 首章审核 → 公开连载」流程，
  * 首章审核同样暂定次日完成；这是 V1 试玩配置，不代表南窗的最终平台特色。
- * 黑猫待其网站建设时再接入；风行保持未开放。
+ * S5-A：黑猫文库沿用同一流程与次日审核；同样只是 V1 临时配置，
+ * 不代表黑猫「小而慢」的社区节奏最终会以一天审核收尾。
+ * 风行保持未开放。
  */
 export const PUBLICATION_RULES: Readonly<
   Partial<Record<NovelPlatformId, PublicationRule>>
@@ -24,6 +26,7 @@ export const PUBLICATION_RULES: Readonly<
   ZHONGDIAN: { draftFlow: true, reviewDays: 1 },
   KUAIYUE: { draftFlow: true, reviewDays: 1 },
   LVJIANG: { draftFlow: true, reviewDays: 1 },
+  HEIMAO: { draftFlow: true, reviewDays: 1 },
 }
 
 /** 取平台发表规则；未登记返回 null */

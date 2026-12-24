@@ -4,6 +4,7 @@
 
 import {
   SITE_BOARD_ORDER,
+  HEIMAO_COVER_TONES,
   KUAIYUE_COVER_TONES,
   LVJIANG_COVER_TONES,
   ZHONGDIAN_COVER_TONES,
@@ -36,8 +37,8 @@ export interface SiteNavItem {
   label: string
 }
 
-/** 首页形态：编辑推荐页 / 推荐流页 / 文学社区页 */
-export type SiteHomeKind = 'editorial' | 'recommend' | 'literary'
+/** 首页形态：编辑推荐页 / 推荐流页 / 文学社区页 / 书库档案页 */
+export type SiteHomeKind = 'editorial' | 'recommend' | 'literary' | 'archive'
 
 export interface SiteConfig {
   platformId: NovelPlatformId
@@ -144,11 +145,48 @@ const LVJIANG_SITE: SiteConfig = {
   authorCenter: true,
 }
 
+/**
+ * 黑猫文库：S5-A 书库档案形态首页。
+ *
+ * 由早期互联网同好论坛发展成的小型商业文学站：深灰页头配纸灰底色，
+ * 低饱和暗红作强调色，排版偏书目与档案条目，不做营销式大卡片，
+ * 也不沿用书盟、松果或南窗的栏目结构。
+ */
+const HEIMAO_SITE: SiteConfig = {
+  platformId: 'HEIMAO',
+  brand: {
+    badge: '猫',
+    homeLabel: '黑猫首页',
+    headerBg: '#2f3236',
+    headerBorder: '#1f2225',
+    headerText: '#e7e4dc',
+    navText: '#d6d2c8',
+    badgeBg: '#22252a',
+    badgeBorder: 'rgba(170, 120, 118, 0.5)',
+    badgeText: '#e2d8d2',
+    actionBg: 'rgba(34, 37, 42, 0.7)',
+    actionBorder: 'rgba(170, 120, 118, 0.42)',
+    pageBg: '#e9e7e1',
+    accent: '#7b3f3f',
+  },
+  nav: [
+    { id: 'site-categories', label: '传统分类' },
+    { id: 'site-recent', label: '近期连载' },
+    { id: 'site-library', label: '全部公开作品' },
+  ],
+  home: 'archive',
+  // 黑猫体量小：只展示阅读热度与新书两栏，不虚构月票与推荐票
+  boardOrder: ['READING', 'NEW_BOOK'],
+  coverTones: HEIMAO_COVER_TONES,
+  authorCenter: true,
+}
+
 /** 已开放站点：首轮只登记书盟与松果 */
 export const SITE_REGISTRY: Readonly<Partial<Record<NovelPlatformId, SiteConfig>>> = {
   ZHONGDIAN: ZHONGDIAN_SITE,
   KUAIYUE: KUAIYUE_SITE,
   LVJIANG: LVJIANG_SITE,
+  HEIMAO: HEIMAO_SITE,
 }
 
 export function getSiteConfig(platformId: NovelPlatformId): SiteConfig | null {
