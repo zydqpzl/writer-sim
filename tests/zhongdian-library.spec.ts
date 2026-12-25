@@ -315,8 +315,22 @@ test('S6-A：书盟旧 NPC 作品保持未分类与原状，进入书库不改�
   // 不显示分类占位，也不按书名推测题材
   await expect(catalog.getByText('未分类', { exact: true })).toHaveCount(0)
   // 旧作品详情仍以占位说明代替简介，不伪造内容
-  const target = npcBooks[0]
-  await catalog.getByRole('button', { name: target.currentBookTitle, exact: true }).click()
+  // NPC 书名与笔名都取自有限池子，可能重名（基线数据里就有两部「开局惊艳然后消失」）；
+  // 这里挑一条「书名 + 笔名」唯一的作品，并按行定位，避免同标题多行导致 strict 冲突。
+  const target = npcBooks.find(
+    (npc) =>
+      npcBooks.filter(
+        (other) =>
+          other.currentBookTitle === npc.currentBookTitle && other.name === npc.name,
+      ).length === 1,
+  )!
+  expect(target).toBeDefined()
+  const targetRow = catalog
+    .getByTestId('zhongdian-catalog-row')
+    .filter({ has: page.getByRole('button', { name: target.currentBookTitle, exact: true }) })
+    .filter({ hasText: `${target.name} ·` })
+  await expect(targetRow).toHaveCount(1)
+  await targetRow.getByRole('button', { name: target.currentBookTitle, exact: true }).click()
   const detail = siteEl.getByTestId('site-work-detail')
   await expect(detail.getByRole('heading', { name: target.currentBookTitle })).toBeVisible()
   await expect(detail.getByText(`${target.name} 著`)).toBeVisible()

@@ -15,9 +15,12 @@ const SAVE_KEY = `freelancer-survival-world-${WORLD_ID}-save-v1`
 interface JointSave {
   state: {
     day: number
-    money: number
-    energy: number
-    stress: number
+    /** 资源在存档里是 stats 下的字段，不是 state 顶层 */
+    stats: {
+      savings: number
+      energy: number
+      stress: number
+    }
     careerProjects: Array<{
       id: string
       title: string
@@ -159,9 +162,15 @@ test('S6-B：同一世界依次进入四站，四站都有独立首页、搜索�
           : site.name === '南窗文学城'
             ? 'LVJIANG'
             : 'HEIMAO'
-    const target = save!.state.platformEcosystem.npcs.find(
+    // NPC 书名取自有限池，同站可能出现两部同名作品（基线数据里就有）；
+    // 挑一条本站唯一的书名，保证搜索命中唯一详情，作者断言指向同一部书。
+    const siteNpcs = save!.state.platformEcosystem.npcs.filter(
       (npc) => npc.platformId === platformId && ['ACTIVE', 'HIATUS'].includes(npc.status),
+    )
+    const target = siteNpcs.find(
+      (npc) => siteNpcs.filter((other) => other.currentBookTitle === npc.currentBookTitle).length === 1,
     )!
+    expect(target, `${site.name} 缺少书名唯一的 NPC 作品，无法按书名唯一定位`).toBeDefined()
     await overlay.getByRole('searchbox', { name: '搜索书名或作者' }).fill(target.currentBookTitle)
     await overlay.getByRole('button', { name: '搜索', exact: true }).click()
     await overlay.getByRole('button', { name: target.currentBookTitle, exact: true }).first().click()
@@ -177,9 +186,9 @@ test('S6-B：同一世界依次进入四站，四站都有独立首页、搜索�
   expect(afterRaw).toBe(beforeRaw)
   const after = await readSave(page)
   expect(after!.state.day).toBe(before!.state.day)
-  expect(after!.state.money).toBe(before!.state.money)
-  expect(after!.state.energy).toBe(before!.state.energy)
-  expect(after!.state.stress).toBe(before!.state.stress)
+  expect(after!.state.stats.savings).toBe(before!.state.stats.savings)
+  expect(after!.state.stats.energy).toBe(before!.state.stats.energy)
+  expect(after!.state.stats.stress).toBe(before!.state.stats.stress)
   expect(
     after!.state.careerProjects.map((project) => Math.round(project.stats.totalRevenue)),
   ).toEqual(before!.state.careerProjects.map((project) => Math.round(project.stats.totalRevenue)))
